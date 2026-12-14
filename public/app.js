@@ -615,6 +615,126 @@ let saveQueue = Promise.resolve();
 let pendingSaves = 0;
 let hasUnsavedChanges = false;
 
+// The last data the server confirmed, and the row revisions it reported. A save sends only
+// the rows that differ from this copy, each with the revision it was based on.
+let serverBaseline = null;
+let serverRevisions = { employees: {}, records: {}, attendance: {} };
+// Client-made employee ids (e.g. emp_123) replaced by server ids after their first save.
+const employeeIdAliases = new Map();
+
+function getAttendanceKey(record) {
+  return `${record.date}|${String(record.employeeId || "")}`;
+}
+
+function captureServerRevisions(data) {
+  serverRevisions = { employees: {}, records: {}, attendance: {} };
+  (data.employees || []).forEach(employee => {
+    if (employee.revision != null) serverRevisions.employees[String(employee.id)] = employee.revision;
+  });
+  (data.records || []).forEach(record => {
+    if (record.revision != null) serverRevisions.records[record.date] = record.revision;
+  });
+  (data.attendanceRecords || []).forEach(record => {
+    if (record.revision != null) serverRevisions.attendance[getAttendanceKey(record)] = record.revision;
+  });
+}
+
+function toComparableJson(value) {
+  if (Array.isArray(value)) return `[${value.map(toComparableJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.keys(value).filter(key => key !== "revision" && value[key] !== undefined).sort()
+      .map(key => `${JSON.stringify(key)}:${toComparableJson(value[key])}`).join(",")}}`;
+  }
+  return JSON.stringify(value ?? null);
+}
+
+function buildChanges(baseline, current) {
+  const base = baseline || { employees: [], records: [], attendanceRecords: [] };
+  const same = (a, b) => toComparableJson(a) === toComparableJson(b);
+  const changes = { employees: [], records: [], recordDeletes: [], attendance: [], attendanceDeletes: [] };
+
+  const currentEmployeeIds = new Set(current.employees.map(employee => String(employee.id)));
+  const removedEmployees = base.employees.filter(employee => !currentEmployeeIds.has(String(employee.id)));
+  if (removedEmployees.length) {
+    throw new Error(`직원 삭제는 직원 관리의 삭제 기능에서만 할 수 있습니다(${removedEmployees.map(employee => employee.name).join(", ")}). 서버 최신본을 다시 불러와 주세요.`);
+  }
+  const baseEmployees = new Map(base.employees.map(employee => [String(employee.id), employee]));
+  current.employees.forEach(employee => {
+    const previous = baseEmployees.get(String(employee.id));
+    if (!previous || !same(previous, employee)) {
+      changes.employees.push({ employee, expectedRevision: serverRevisions.employees[String(employee.id)] ?? null });
+    }
+  });
+  const baseOrder = base.employees.map(employee => String(employee.id)).join(",");
+  const currentOrder = current.employees.map(employee => String(employee.id));
+  if (baseOrder !== currentOrder.join(",")) changes.employeeOrder = currentOrder;
+
+  const baseRecords = new Map(base.records.map(record => [record.date, record]));
+  const currentDates = new Set(current.records.map(record => record.date));
+  current.records.forEach(record => {
+    const previous = baseRecords.get(record.date);
+    if (!previous || !same(previous, record)) {
+      changes.records.push({ record, expectedRevision: serverRevisions.records[record.date] ?? null });
+    }
+  });
+  base.records.filter(record => !currentDates.has(record.date)).forEach(record => {
+    changes.recordDeletes.push({ date: record.date, expectedRevision: serverRevisions.records[record.date] ?? null });
+  });
+
+  const baseAttendance = new Map(base.attendanceRecords.map(record => [getAttendanceKey(record), record]));
+  const currentAttendanceKeys = new Set(current.attendanceRecords.map(getAttendanceKey));
+  current.attendanceRecords.forEach(record => {
+    const key = getAttendanceKey(record);
+    const previous = baseAttendance.get(key);
+    if (!previous || !same(previous, record)) {
+      changes.attendance.push({ record, expectedRevision: serverRevisions.attendance[key] ?? null });
+    }
+  });
+  base.attendanceRecords.filter(record => !currentAttendanceKeys.has(getAttendanceKey(record))).forEach(record => {
+    changes.attendanceDeletes.push({
+      date: record.date,
+      employeeId: record.employeeId,
+      name: record.name,
+      expectedRevision: serverRevisions.attendance[getAttendanceKey(record)] ?? null
+    });
+  });
+  return changes;
+}
+
+function remapEmployeeIds(data, idMap) {
+  const map = id => (id && idMap[String(id)] ? idMap[String(id)] : id);
+  data.employees.forEach(employee => { employee.id = map(employee.id); });
+  data.records.forEach(record => {
+    record.mriEmployeeId = map(record.mriEmployeeId);
+    record.xrayEmployeeId = map(record.xrayEmployeeId);
+    record.nightMriEmployeeId = map(record.nightMriEmployeeId);
+    record.nightXrayEmployeeId = map(record.nightXrayEmployeeId);
+  });
+  data.attendanceRecords.forEach(record => { record.employeeId = map(record.employeeId); });
+}
+
+function applySaveResult(payload, snapshot) {
+  const idMap = payload.idMap || {};
+  const translateKey = key => {
+    const [date, employeeId] = key.split("|");
+    return `${date}|${idMap[employeeId] || employeeId}`;
+  };
+  if (Object.keys(idMap).length) {
+    Object.entries(idMap).forEach(([from, to]) => employeeIdAliases.set(from, to));
+    remapEmployeeIds(appData, idMap);
+    remapEmployeeIds(snapshot, idMap);
+  }
+  const revisions = payload.revisions || {};
+  Object.assign(serverRevisions.employees, revisions.employees || {});
+  Object.assign(serverRevisions.records, revisions.records || {});
+  Object.entries(revisions.attendance || {}).forEach(([key, revision]) => {
+    serverRevisions.attendance[translateKey(key)] = revision;
+  });
+  (payload.deleted?.records || []).forEach(date => { delete serverRevisions.records[date]; });
+  (payload.deleted?.attendance || []).forEach(key => { delete serverRevisions.attendance[translateKey(key)]; });
+  serverBaseline = snapshot;
+}
+
 function saveData(options = {}) {
   if (options.syncServer === false) return Promise.resolve(true);
   hasUnsavedChanges = true;
@@ -625,11 +745,24 @@ function saveData(options = {}) {
   setServerStatus("서버에 저장 중입니다…");
   const operation = saveQueue.then(async () => {
     if (!serverAutoSyncEnabled) throw new Error("서버 최신본을 불러온 뒤 저장해 주세요. 현재 변경 내용은 아직 저장되지 않았습니다.");
-    const payload = await serverRequest("/api/admin/import-local-data?replace=true", {
-      method: "POST",
-      signal: AbortSignal.timeout(30000),
-      body: JSON.stringify({ data: snapshot, baseVersion: serverSyncVersion })
-    });
+    let payload;
+    if (options.fullReplace) {
+      // JSON restore replaces everything, so it keeps the whole-data path with its version check.
+      payload = await serverRequest("/api/admin/import-local-data?replace=true", {
+        method: "POST",
+        signal: AbortSignal.timeout(30000),
+        body: JSON.stringify({ data: snapshot, baseVersion: serverSyncVersion })
+      });
+      serverBaseline = null;
+    } else {
+      if (employeeIdAliases.size) remapEmployeeIds(snapshot, Object.fromEntries(employeeIdAliases));
+      payload = await serverRequest("/api/admin/changes", {
+        method: "POST",
+        signal: AbortSignal.timeout(30000),
+        body: JSON.stringify({ changes: buildChanges(serverBaseline, snapshot), baseVersion: serverSyncVersion })
+      });
+      applySaveResult(payload, snapshot);
+    }
     serverSyncVersion = payload.summary.version;
     hasUnsavedChanges = false;
     setServerStatus("서버에 저장했습니다.");
@@ -2386,7 +2519,9 @@ function restoreJson(file) {
       }
 
       appData = restoredData;
-      if (!await saveData()) return;
+      if (!await saveData({ fullReplace: true })) return;
+      // Reload so the next change-only save starts from the server's ids and revisions.
+      await loadServerCalendarMonth();
       renderAll();
       loadSelectedRecordIntoForm();
       showMessage("백업 파일을 복원했습니다.");
@@ -2765,7 +2900,10 @@ async function loadServerCalendarMonth() {
   try {
     const month = getMonthKey(elements.selectedDateInput.value);
     const payload = await serverRequest("/api/admin/data");
+    captureServerRevisions(payload.data);
     appData = normalizeData(payload.data);
+    serverBaseline = JSON.parse(JSON.stringify(appData));
+    employeeIdAliases.clear();
     serverSyncVersion = payload.version ?? 0;
     serverViewMode = true;
     hasUnsavedChanges = false;

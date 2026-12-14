@@ -109,23 +109,18 @@ npm start
 
 외부 근태 저장 프로그램은 로그인 쿠키 대신 연동키로 특정 월의 근태 정보를 가져올 수 있습니다. 운영 PC에서는 서버 실행 전 `INTEGRATION_KEY` 환경변수를 원하는 값으로 지정하세요. 지정하지 않으면 기본값은 `local-integration-key`입니다.
 
-JSON:
+연동키는 `X-Integration-Key` 헤더로 보냅니다.
 
 ```text
-GET http://서버IP:3000/api/integration/attendance?month=2026-05&key=연동키
-```
-
-CSV:
-
-```text
-GET http://서버IP:3000/api/integration/attendance.csv?month=2026-05&key=연동키
-```
-
-헤더 방식도 사용할 수 있습니다.
-
-```text
+GET https://서버주소/api/integration/attendance?month=2026-05        (JSON)
+GET https://서버주소/api/integration/attendance.csv?month=2026-05    (CSV)
 X-Integration-Key: 연동키
 ```
+
+- URL에 `key=연동키`를 붙이는 방식은 서버와 같은 PC에서 직접 접속할 때(예: `http://127.0.0.1:3000`)만 허용합니다. Cloudflare Tunnel 등 프록시를 거친 요청은 400으로 거부합니다. URL에 담긴 키는 프록시 로그에 남을 수 있기 때문입니다.
+- 외부 프로그램을 헤더 방식으로 바꾸기 전까지 원격 URL 방식을 잠시 유지해야 하면 운영 PC에 `INTEGRATION_ALLOW_QUERY_KEY=1`을 지정하세요. 전환이 끝나면 지우세요.
+- 같은 접속지(Cloudflare가 알려 주는 IP)에서 연동키를 5회 틀리면 15분 동안 연동 요청을 막습니다.
+- 연동키는 길이에 상관없이 같은 시간에 비교하며, 응답은 캐시되지 않게(`Cache-Control: no-store`) 보냅니다.
 
 응답 필드는 외부 연동용으로 `date,name,ot,nightOt,holidayOt,flexOt,off,note`를 고정 사용합니다. `토요일OFF`는 내부 표시용이므로 연동 응답의 `off`에는 빈 값으로 내려갑니다.
 
@@ -230,3 +225,40 @@ X-Integration-Key: 연동키
 - 일반 저장이나 JSON 복원으로는 직원을 삭제할 수 없습니다. 저장 데이터에 서버의 직원이 빠져 있으면 저장이 거부됩니다(409).
 - 서버 백업 복원은 선택한 백업을 임시 파일로 복사해 무결성을 검사한 뒤 진행합니다. 손상된 파일이면 복원하지 않습니다. 교체에 실패하면 복원 전 백업으로 되돌리고 서버를 재시작합니다. 재시작은 PM2가 담당하므로 `서버실행.cmd`로 실행 중이면 서버를 다시 켜야 합니다.
 - 백업은 종류별로 보관 개수를 따로 둡니다. 기본값은 시작 10, 일일 30, 수동 30, 복원 전 10, 삭제 전 20개입니다. `BACKUP_RETENTION_STARTUP`, `BACKUP_RETENTION_DAILY`, `BACKUP_RETENTION_MANUAL`, `BACKUP_RETENTION_BEFORE_RESTORE`, `BACKUP_RETENTION_BEFORE_DELETE` 환경변수로 바꿀 수 있습니다.
+
+## 로그인 잠금과 세션 만료
+
+- 같은 아이디로 비밀번호를 5회 연속 틀리면 15분 동안 로그인이 잠깁니다. 잠긴 동안은 올바른 비밀번호도 거부됩니다. 관리자가 `서버 관리자 도구`에서 그 계정의 비밀번호를 재설정하면 바로 풀립니다.
+- 본인 비밀번호 변경과 직원 삭제 시 관리자 재확인에서 틀린 비밀번호도 같은 횟수에 포함됩니다.
+- 횟수와 잠금 시간은 `LOGIN_MAX_ATTEMPTS`, `LOGIN_LOCK_MINUTES` 환경변수로 바꿀 수 있습니다.
+- 관리자가 비밀번호를 재설정하거나 권한을 낮추면 그 계정은 즉시 로그아웃됩니다. 본인이 비밀번호를 바꾸면 다른 기기의 로그인만 끝납니다. 로그인은 8시간 뒤 만료됩니다.
+
+## 저장 방식과 오류 응답
+
+- 관리자 화면은 바뀐 행(직원, 날짜별 배정, 날짜·직원별 근태)만 `POST /api/admin/changes`로 저장합니다. 각 행에 revision이 있어, 다른 PC가 먼저 바꾼 행을 덮어쓰려 하면 그 행 이름과 함께 저장이 거부됩니다. 서로 다른 날짜·직원을 고치는 경우에는 동시에 저장됩니다. 거부되면 `서버 최신본 다시 불러오기` 후 다시 입력하세요.
+- 감사 로그의 `data.changed` 항목에 행별 변경 전/후 값이 남습니다.
+- `JSON 복원`은 지금처럼 전체를 교체하며, 복원 뒤 서버 최신본을 다시 불러옵니다.
+- 잘못된 입력은 400번대(400/404/409/413)로 응답합니다. 요청 크기 한도는 기본 10MB이며 `MAX_BODY_BYTES` 환경변수로 바꿀 수 있습니다.
+- 로그인 세션은 SQLite에 저장되므로 배포나 재시작 후에도 로그인이 유지됩니다.
+
+## 운영 비밀 설정 (server-secrets.json)
+
+운영 PC의 `D:\USER\Documents\OT_generator\server-secrets.json`에 연동키 같은 비밀 값을 둡니다. 이 파일은 git에 올라가지 않고, 배포가 코드를 덮어써도 지워지지 않습니다. `ecosystem.config.cjs`가 PM2 시작 때 이 파일을 읽습니다.
+
+1. 긴 임의 키를 만듭니다.
+   ```powershell
+   $b = New-Object byte[] 32; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); -join ($b | ForEach-Object { $_.ToString('x2') })
+   ```
+2. 파일을 만듭니다.
+   ```json
+   { "INTEGRATION_KEY": "생성한_값" }
+   ```
+   쓸 수 있는 항목: `INTEGRATION_KEY`, `INTEGRATION_ALLOW_QUERY_KEY`, `ADMIN_USERNAME`, `ADMIN_PASSWORD`, `LOGIN_MAX_ATTEMPTS`, `LOGIN_LOCK_MINUTES`. 오타나 JSON 형식 오류가 있으면 PM2가 시작되지 않습니다(기본 키로 조용히 실행되는 것을 막기 위함).
+3. GitHub Actions에서 `Deploy attendance server` 워크플로를 수동 실행(Run workflow)해 PM2를 다시 시작합니다.
+4. 종합인사관리 프로그램의 설정 화면 → 연동키에 같은 값을 넣습니다.
+5. 확인: 아래 명령이 `200`이면 정상입니다. 예전 키로는 401이 나와야 합니다.
+   ```powershell
+   (Invoke-WebRequest -UseBasicParsing -Headers @{ 'X-Integration-Key' = '생성한_값' } 'http://127.0.0.1:3000/api/integration/attendance.csv?month=2026-12').StatusCode
+   ```
+
+연동키가 지정되지 않으면 서버 시작 때 경고가 출력되고 로그(`integration.default_key_in_use`)에 남습니다.

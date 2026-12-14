@@ -1,18 +1,32 @@
-const { createReadStream, existsSync } = require("node:fs");
+const { createReadStream, existsSync, statSync } = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { hashPassword, verifyPassword, getSyncVersion, writeAuditLog, getAuditLogs } = require("./database");
-const { importLocalData, deleteEmployeeCompletely } = require("./migration");
+const { importLocalData, applyChanges, deleteEmployeeCompletely } = require("./migration");
 const { createLogger } = require("./logger");
 const { createBackupManager } = require("./backup");
+const { createAuthThrottle, loginThrottleKey, formatRetryMinutes } = require("./auth-throttle");
+const { httpError, badRequest } = require("./http-error");
+const { createSessionStore } = require("./session-store");
+
+const MAX_BODY_BYTES = Number(process.env.MAX_BODY_BYTES) > 0 ? Number(process.env.MAX_BODY_BYTES) : 10 * 1024 * 1024;
 
 const publicDirectory = path.join(__dirname, "..", "public");
-const sessions = new Map();
+const SESSION_MAX_AGE_SECONDS = 8 * 60 * 60;
+const ROLE_RANK = { user: 1, calendar_admin: 2, admin: 3 };
 const integrationKey = process.env.INTEGRATION_KEY || "local-integration-key";
+const integrationKeyDigest = crypto.createHash("sha256").update(integrationKey).digest();
+// Transition switch: lets a remote client keep sending ?key= until it moves to the header.
+const allowRemoteQueryKey = process.env.INTEGRATION_ALLOW_QUERY_KEY === "1";
+const PROXY_HEADERS = ["cf-connecting-ip", "cf-ray", "x-forwarded-for", "x-real-ip"];
 
-function createApp({ database, logger, backupManager }) {
+function createApp({ database, logger, backupManager, authThrottle, sessionStore }) {
   const appLogger = logger || createLogger();
   const backups = backupManager || createBackupManager(database);
+  const throttle = authThrottle || createAuthThrottle(database);
+  const sessions = sessionStore || createSessionStore(database, { maxAgeMs: SESSION_MAX_AGE_SECONDS * 1000 });
+  throttle.prune();
+  sessions.prune();
   return async function app(request, response) {
     const startedAt = Date.now();
     const requestPath = String(request.url || "").split("?", 1)[0] || "/";
@@ -26,40 +40,47 @@ function createApp({ database, logger, backupManager }) {
     });
 
     try {
+      request.sessionStore = sessions;
       const url = new URL(request.url, "http://localhost");
 
       if (url.pathname.startsWith("/api/")) {
-        await handleApiRequest({ request, response, url, database, logger: appLogger, backups });
+        await handleApiRequest({ request, response, url, database, logger: appLogger, backups, throttle, sessions });
         return;
       }
 
       serveStaticFile(url.pathname, response);
-    } catch (error) {
-      console.error(error);
+    } catch (rawError) {
+      const error = classifyError(rawError);
+      const statusCode = Number(error.statusCode || 500);
+      if (statusCode >= 500) console.error(rawError);
       appLogger.error({
         method: request.method,
         path: requestPath,
-        status: Number(error.statusCode || error.status || 500),
-        message: error.message || "unknown error"
+        status: statusCode,
+        message: rawError.message || "unknown error"
       });
-      const statusCode = Number(error.statusCode || error.status || 500);
-      const payload = { error: error.message || "서버 오류가 발생했습니다." };
-      if (error.latestVersion !== undefined) {
-        payload.latestVersion = error.latestVersion;
+      // Internal error details stay in the log; the client gets them only when marked safe.
+      const exposeMessage = error.expose || statusCode < 500;
+      const payload = { error: exposeMessage && error.message ? error.message : "서버 오류가 발생했습니다. 잠시 후 다시 시도해 주세요." };
+      if (error.latestVersion !== undefined) payload.latestVersion = error.latestVersion;
+      if (error.conflicts !== undefined) payload.conflicts = error.conflicts;
+      if (response.headersSent) {
+        response.end();
+        return;
       }
       sendJson(response, statusCode, payload);
     }
   };
 }
 
-async function handleApiRequest({ request, response, url, database, logger, backups }) {
+async function handleApiRequest({ request, response, url, database, logger, backups, throttle, sessions }) {
   if (request.method === "GET" && url.pathname === "/api/health") {
-    sendJson(response, 200, { ok: true, features: { otSplit: true, backups: true }, pid: process.pid });
+    sendJson(response, 200, { ok: true, features: { otSplit: true, backups: true, changeSave: true, sessionStore: true }, pid: process.pid });
     return;
   }
 
   if (request.method === "GET" && url.pathname === "/api/integration/attendance") {
-    if (!requireIntegrationKey(request, response, url, logger)) return;
+    if (!requireIntegrationKey(request, response, url, logger, throttle)) return;
 
     const month = getRequestedMonth(url);
     const rows = getIntegrationAttendanceRows(database, month);
@@ -72,7 +93,7 @@ async function handleApiRequest({ request, response, url, database, logger, back
   }
 
   if (request.method === "GET" && url.pathname === "/api/integration/attendance.csv") {
-    if (!requireIntegrationKey(request, response, url, logger)) return;
+    if (!requireIntegrationKey(request, response, url, logger, throttle)) return;
 
     const month = getRequestedMonth(url);
     const rows = getIntegrationAttendanceRows(database, month);
@@ -83,25 +104,35 @@ async function handleApiRequest({ request, response, url, database, logger, back
 
   if (request.method === "POST" && url.pathname === "/api/auth/login") {
     const body = await readJsonBody(request);
-    const user = database.prepare("SELECT id, username, password_hash, role, employee_id FROM users WHERE username = ?").get(body.username || "");
-
-    if (!user || !verifyPassword(body.password || "", user.password_hash)) {
-      recordAudit(database, "auth.login_failed", null, {
+    const throttleKey = loginThrottleKey(body.username);
+    const lock = throttle.getStatus(throttleKey);
+    if (lock.locked) {
+      recordAudit(database, "auth.login_blocked", null, {
         details: { username: String(body.username || "").trim() }
       });
-      sendJson(response, 401, { error: "아이디 또는 비밀번호가 올바르지 않습니다." });
+      sendLockedResponse(response, lock.retryAfterMs);
       return;
     }
 
-    const sessionId = crypto.randomBytes(24).toString("hex");
-    sessions.set(sessionId, {
-      userId: user.id,
-      username: user.username,
-      role: user.role,
-      employeeId: user.employee_id || null
-    });
+    const user = database.prepare("SELECT id, username, password_hash, role, employee_id FROM users WHERE username = ?").get(body.username || "");
 
-    recordAudit(database, "auth.login_success", sessions.get(sessionId));
+    if (!user || !verifyPassword(body.password || "", user.password_hash)) {
+      const failure = throttle.recordFailure(throttleKey);
+      recordAudit(database, failure.locked ? "auth.login_locked" : "auth.login_failed", null, {
+        details: { username: String(body.username || "").trim(), remaining: failure.remaining }
+      });
+      if (failure.locked) {
+        sendLockedResponse(response, failure.retryAfterMs);
+        return;
+      }
+      sendJson(response, 401, { error: `아이디 또는 비밀번호가 올바르지 않습니다. (남은 시도 ${failure.remaining}회)` });
+      return;
+    }
+
+    throttle.reset(throttleKey);
+    const sessionId = sessions.create(user.id);
+
+    recordAudit(database, "auth.login_success", { userId: user.id, username: user.username, role: user.role });
     response.setHeader("Set-Cookie", buildSessionCookie(sessionId));
     sendJson(response, 200, { user: serializeUser(user) });
     return;
@@ -109,9 +140,9 @@ async function handleApiRequest({ request, response, url, database, logger, back
 
   if (request.method === "POST" && url.pathname === "/api/auth/logout") {
     const sessionId = getSessionId(request);
-    const session = sessionId ? sessions.get(sessionId) : null;
-    if (session) recordAudit(database, "auth.logout", session);
-    if (sessionId) sessions.delete(sessionId);
+    const session = sessions.get(sessionId);
+    if (session && !session.expired) recordAudit(database, "auth.logout", session);
+    sessions.remove(sessionId);
     response.setHeader("Set-Cookie", "session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0");
     sendJson(response, 200, { ok: true });
     return;
@@ -122,11 +153,30 @@ async function handleApiRequest({ request, response, url, database, logger, back
     if (!session) return;
 
     const body = await readJsonBody(request);
-    updateOwnPassword(database, session.userId, body.currentPassword, body.newPassword);
+    const throttleKey = loginThrottleKey(session.username);
+    const lock = throttle.getStatus(throttleKey);
+    if (lock.locked) {
+      sendLockedResponse(response, lock.retryAfterMs);
+      return;
+    }
+    try {
+      updateOwnPassword(database, session.userId, body.currentPassword, body.newPassword);
+    } catch (error) {
+      if (error.code !== "INVALID_CURRENT_PASSWORD") throw error;
+      const failure = throttle.recordFailure(throttleKey);
+      if (failure.locked) {
+        sendLockedResponse(response, failure.retryAfterMs);
+        return;
+      }
+      sendJson(response, 400, { error: `${error.message} (남은 시도 ${failure.remaining}회)` });
+      return;
+    }
+    throttle.reset(throttleKey);
+    const expiredSessions = sessions.expireUser(session.userId, getSessionId(request));
     recordAudit(database, "user.password_changed", session, {
-      details: { targetUserId: session.userId, self: true }
+      details: { targetUserId: session.userId, self: true, expiredSessions }
     });
-    sendJson(response, 200, { ok: true });
+    sendJson(response, 200, { ok: true, expiredSessions });
     return;
   }
 
@@ -141,7 +191,7 @@ async function handleApiRequest({ request, response, url, database, logger, back
     const session = requireSession(request, response);
     if (!session) return;
 
-    const month = url.searchParams.get("month") || getCurrentMonth();
+    const month = getRequestedMonth(url);
     sendJson(response, 200, { month, viewerEmployeeId: session.employeeId ? String(session.employeeId) : "", data: getUserCalendarData(database, month, session.employeeId) });
     return;
   }
@@ -150,7 +200,7 @@ async function handleApiRequest({ request, response, url, database, logger, back
     const session = requireCalendarAdmin(request, response);
     if (!session) return;
 
-    const month = url.searchParams.get("month") || getCurrentMonth();
+    const month = getRequestedMonth(url);
     sendJson(response, 200, { month, rows: getMonthlySummary(database, month) });
     return;
   }
@@ -267,11 +317,13 @@ async function handleApiRequest({ request, response, url, database, logger, back
 
     const body = await readJsonBody(request);
     const targetUserId = Number(passwordChangeMatch[1]);
-    updateUserPassword(database, targetUserId, body.password);
+    const target = updateUserPassword(database, targetUserId, body.password);
+    throttle.reset(loginThrottleKey(target.username));
+    const expiredSessions = sessions.expireUser(targetUserId, getSessionId(request));
     recordAudit(database, "user.password_changed", session, {
-      details: { targetUserId, self: targetUserId === session.userId }
+      details: { targetUserId, self: targetUserId === session.userId, expiredSessions }
     });
-    sendJson(response, 200, { ok: true });
+    sendJson(response, 200, { ok: true, expiredSessions });
     return;
   }
 
@@ -282,11 +334,11 @@ async function handleApiRequest({ request, response, url, database, logger, back
 
     const body = await readJsonBody(request);
     const targetUserId = Number(roleChangeMatch[1]);
-    updateUserRole(database, targetUserId, body.role, session.userId);
+    const roleChange = updateUserRole(database, targetUserId, body.role, session.userId, sessions);
     recordAudit(database, "user.role_changed", session, {
-      details: { targetUserId, role: body.role }
+      details: { targetUserId, role: roleChange.role, previousRole: roleChange.previousRole, expiredSessions: roleChange.expiredSessions }
     });
-    sendJson(response, 200, { ok: true });
+    sendJson(response, 200, { ok: true, expiredSessions: roleChange.expiredSessions });
     return;
   }
 
@@ -299,18 +351,32 @@ async function handleApiRequest({ request, response, url, database, logger, back
     const employeeId = Number(employeeDeleteMatch[1]);
     // Re-authenticate: the credentials must belong to the admin who is logged in now.
     const admin = database.prepare("SELECT id, username, password_hash, role FROM users WHERE id = ?").get(session.userId);
+    const throttleKey = loginThrottleKey(session.username);
+    const lock = throttle.getStatus(throttleKey);
+    if (lock.locked) {
+      sendLockedResponse(response, lock.retryAfterMs);
+      return;
+    }
     const credentialsValid = Boolean(admin)
       && admin.role === "admin"
       && String(body.username || "").trim() === admin.username
       && verifyPassword(String(body.password || ""), admin.password_hash);
     if (!credentialsValid) {
-      recordAudit(database, "employee.delete_auth_failed", session, { targetEmployeeId: employeeId });
-      sendJson(response, 403, { error: "관리자 ID 또는 비밀번호가 올바르지 않습니다. 현재 로그인한 관리자 계정으로 확인해 주세요." });
+      const failure = throttle.recordFailure(throttleKey);
+      recordAudit(database, "employee.delete_auth_failed", session, { targetEmployeeId: employeeId, details: { remaining: failure.remaining } });
+      if (failure.locked) {
+        sendLockedResponse(response, failure.retryAfterMs);
+        return;
+      }
+      sendJson(response, 403, { error: `관리자 ID 또는 비밀번호가 올바르지 않습니다. 현재 로그인한 관리자 계정으로 확인해 주세요. (남은 시도 ${failure.remaining}회)` });
       return;
     }
+    throttle.reset(throttleKey);
 
     const backup = backups.createBackup("before-delete");
+    const linkedUserIds = database.prepare("SELECT id FROM users WHERE employee_id = ?").all(employeeId).map(row => row.id);
     const summary = deleteEmployeeCompletely(database, employeeId);
+    linkedUserIds.forEach(userId => sessions.expireUser(userId, getSessionId(request)));
     recordAudit(database, "employee.deleted", session, {
       details: { ...summary, backupFileName: backup.fileName }
     });
@@ -322,8 +388,32 @@ async function handleApiRequest({ request, response, url, database, logger, back
     const session = requireCalendarAdmin(request, response);
     if (!session) return;
 
-    const month = url.searchParams.get("month") || getCurrentMonth();
+    const month = getRequestedMonth(url);
     sendJson(response, 200, { month, data: getCalendarData(database, month) });
+    return;
+  }
+
+  if (request.method === "POST" && url.pathname === "/api/admin/changes") {
+    const session = requireCalendarAdmin(request, response);
+    if (!session) return;
+
+    const body = await readJsonBody(request);
+    let result;
+    try {
+      result = applyChanges(database, body.changes, { allowEmployeeChanges: session.role === "admin" });
+    } catch (error) {
+      if (error.statusCode === 409) {
+        recordAudit(database, "data.sync_conflict", session, { details: { conflicts: error.conflicts || [] } });
+      }
+      throw error;
+    }
+    if (result.auditEntries.length) {
+      recordAudit(database, "data.changed", session, {
+        targetDate: result.auditEntries.length === 1 ? result.auditEntries[0].date : undefined,
+        details: { summary: result.summary, changes: result.auditEntries, truncated: result.auditTruncated }
+      });
+    }
+    sendJson(response, 200, { ok: true, summary: result.summary, revisions: result.revisions, deleted: result.deleted, idMap: result.idMap });
     return;
   }
 
@@ -373,7 +463,7 @@ async function handleApiRequest({ request, response, url, database, logger, back
       return;
     }
 
-    const month = url.searchParams.get("month") || getCurrentMonth();
+    const month = getRequestedMonth(url);
     const rows = getMonthlySummary(database, month, session.employeeId);
     sendJson(response, 200, { month, summary: rows[0] || null });
     return;
@@ -520,18 +610,18 @@ function createUser(database, body) {
   const employeeId = body.employeeId ? Number(body.employeeId) : null;
 
   if (!username) {
-    throw new Error("사용자 ID를 입력해 주세요.");
+    throw badRequest("사용자 ID를 입력해 주세요.");
   }
   if (!password) {
-    throw new Error("비밀번호를 입력해 주세요.");
+    throw badRequest("비밀번호를 입력해 주세요.");
   }
   if (role === "user" && !employeeId) {
-    throw new Error("일반 유저는 연결할 직원을 선택해야 합니다.");
+    throw badRequest("일반 유저는 연결할 직원을 선택해야 합니다.");
   }
   if (employeeId) {
     const employee = database.prepare("SELECT id FROM employees WHERE id = ?").get(employeeId);
     if (!employee) {
-      throw new Error("선택한 직원을 찾을 수 없습니다.");
+      throw httpError(404, "선택한 직원을 찾을 수 없습니다.");
     }
   }
 
@@ -549,7 +639,7 @@ function createUser(database, body) {
     };
   } catch (error) {
     if (String(error.message || "").includes("UNIQUE")) {
-      throw new Error("이미 사용 중인 사용자 ID입니다.");
+      throw httpError(409, "이미 사용 중인 사용자 ID입니다.");
     }
     throw error;
   }
@@ -557,36 +647,38 @@ function createUser(database, body) {
 
 function updateUserPassword(database, userId, password) {
   if (!password) {
-    throw new Error("새 비밀번호를 입력해 주세요.");
+    throw badRequest("새 비밀번호를 입력해 주세요.");
   }
 
-  const result = database.prepare(`
+  const target = database.prepare("SELECT id, username FROM users WHERE id = ?").get(userId);
+  if (!target) {
+    throw httpError(404, "사용자 계정을 찾을 수 없습니다.");
+  }
+
+  database.prepare(`
     UPDATE users
     SET password_hash = ?,
         updated_at = CURRENT_TIMESTAMP
     WHERE id = ?
   `).run(hashPassword(password), userId);
-
-  if (!result.changes) {
-    throw new Error("사용자 계정을 찾을 수 없습니다.");
-  }
+  return target;
 }
 
-function updateUserRole(database, userId, role, currentAdminUserId) {
+function updateUserRole(database, userId, role, currentAdminUserId, sessions) {
   const normalizedRole = normalizeRole(role);
   if (!normalizedRole) {
-    throw new Error("변경할 권한을 올바르게 선택해 주세요.");
+    throw badRequest("변경할 권한을 올바르게 선택해 주세요.");
   }
 
   const user = database.prepare("SELECT id, role, employee_id FROM users WHERE id = ?").get(userId);
   if (!user) {
-    throw new Error("사용자 계정을 찾을 수 없습니다.");
+    throw httpError(404, "사용자 계정을 찾을 수 없습니다.");
   }
   if (user.id === currentAdminUserId && normalizedRole !== "admin") {
-    throw new Error("현재 로그인한 관리자 본인의 권한은 변경할 수 없습니다.");
+    throw httpError(403, "현재 로그인한 관리자 본인의 권한은 변경할 수 없습니다.");
   }
   if (normalizedRole === "user" && !user.employee_id) {
-    throw new Error("일반 유저 권한을 사용하려면 먼저 직원과 연결된 계정이어야 합니다.");
+    throw badRequest("일반 유저 권한을 사용하려면 먼저 직원과 연결된 계정이어야 합니다.");
   }
 
   database.prepare(`
@@ -596,11 +688,11 @@ function updateUserRole(database, userId, role, currentAdminUserId) {
     WHERE id = ?
   `).run(normalizedRole, userId);
 
-  for (const session of sessions.values()) {
-    if (session.userId === userId) {
-      session.role = normalizedRole;
-    }
-  }
+  // Lowering a role ends that user's sessions. Sessions read the role from the users
+  // table on each request, so a raised role applies to open sessions at once.
+  const lowered = (ROLE_RANK[normalizedRole] || 0) < (ROLE_RANK[user.role] || 0);
+  const expiredSessions = lowered ? sessions.expireUser(userId) : 0;
+  return { role: normalizedRole, previousRole: user.role, expiredSessions };
 }
 
 function normalizeRole(role) {
@@ -611,19 +703,19 @@ function normalizeRole(role) {
 
 function updateOwnPassword(database, userId, currentPassword, newPassword) {
   if (!currentPassword) {
-    throw new Error("현재 비밀번호를 입력해 주세요.");
+    throw badRequest("현재 비밀번호를 입력해 주세요.");
   }
   if (!newPassword) {
-    throw new Error("새 비밀번호를 입력해 주세요.");
+    throw badRequest("새 비밀번호를 입력해 주세요.");
   }
 
   const user = database.prepare("SELECT id, password_hash FROM users WHERE id = ?").get(userId);
   if (!user) {
-    throw new Error("사용자 계정을 찾을 수 없습니다.");
+    throw httpError(404, "사용자 계정을 찾을 수 없습니다.");
   }
 
   if (!verifyPassword(currentPassword, user.password_hash)) {
-    throw new Error("현재 비밀번호가 올바르지 않습니다.");
+    throw httpError(400, "현재 비밀번호가 올바르지 않습니다.", { code: "INVALID_CURRENT_PASSWORD" });
   }
 
   database.prepare(`
@@ -696,11 +788,13 @@ function getFullData(database) {
       retire_date AS retireDate,
       mri_start_date AS mriStartDate,
       ot_start_date AS otStartDate,
-      night_start_date AS nightStartDate
+      night_start_date AS nightStartDate,
+      revision
     FROM employees
     ORDER BY display_order ASC, id ASC
   `).all().map(employee => ({
     id: String(employee.id),
+    revision: employee.revision,
     name: employee.name,
     hireDate: employee.hireDate || "",
     retireDate: employee.retireDate || "",
@@ -719,11 +813,13 @@ function getFullData(database) {
       xray_employee_id AS xrayEmployeeId,
       night_mri_employee_id AS nightMriEmployeeId,
       night_xray_employee_id AS nightXrayEmployeeId,
-      memo
+      memo,
+      revision
     FROM work_records
     ORDER BY date ASC
   `).all().map(record => ({
     date: record.date,
+    revision: record.revision,
     needsOt: Boolean(record.mriEmployeeId && record.xrayEmployeeId),
     mriEmployeeId: record.mriEmployeeId ? String(record.mriEmployeeId) : "",
     xrayEmployeeId: record.xrayEmployeeId ? String(record.xrayEmployeeId) : "",
@@ -751,7 +847,8 @@ function getFullData(database) {
       CASE WHEN a.internal_off = '토요일OFF' THEN '토요일OFF' ELSE a.off END AS off,
       a.manual_note AS manualNote,
       a.auto_note AS autoNote,
-      a.note
+      a.note,
+      a.revision
     FROM attendance_records a
     JOIN employees e ON e.id = a.employee_id
     ORDER BY a.date ASC, e.display_order ASC, e.id ASC
@@ -770,7 +867,7 @@ function serveStaticFile(pathname, response) {
   const safePathname = pathname === "/" ? "/index.html" : pathname;
   const filePath = path.normalize(path.join(publicDirectory, safePathname));
 
-  if (!filePath.startsWith(publicDirectory) || !existsSync(filePath)) {
+  if (!filePath.startsWith(publicDirectory + path.sep) || !existsSync(filePath) || !statSync(filePath).isFile()) {
     sendText(response, 404, "파일을 찾을 수 없습니다.");
     return;
   }
@@ -868,8 +965,11 @@ function assertCalendarDataOnly(database, localData) {
 }
 
 function requireSession(request, response) {
-  const sessionId = getSessionId(request);
-  const session = sessionId ? sessions.get(sessionId) : null;
+  const session = request.sessionStore.get(getSessionId(request));
+  if (session?.expired) {
+    sendJson(response, 401, { error: "로그인 시간이 만료되었습니다. 다시 로그인해 주세요." });
+    return null;
+  }
   if (!session) {
     sendJson(response, 401, { error: "로그인이 필요합니다." });
     return null;
@@ -877,23 +977,67 @@ function requireSession(request, response) {
   return session;
 }
 
-function requireIntegrationKey(request, response, url, logger) {
-  const requestKey = request.headers["x-integration-key"] || url.searchParams.get("key") || "";
-  if (String(requestKey) !== integrationKey) {
-    logger.info("integration.authentication_failed", { path: url.pathname });
-    sendJson(response, 401, { error: "연동키가 올바르지 않습니다." });
+function sendLockedResponse(response, retryAfterMs) {
+  const minutes = formatRetryMinutes(retryAfterMs);
+  response.setHeader("Retry-After", String(Math.ceil(retryAfterMs / 1000)));
+  sendJson(response, 429, { error: `비밀번호를 여러 번 틀려 이 계정의 로그인이 잠겼습니다. ${minutes}분 후 다시 시도하거나 관리자에게 비밀번호 재설정을 요청하세요.` });
+}
+
+function requireIntegrationKey(request, response, url, logger, throttle) {
+  const clientAddress = getClientAddress(request);
+  const throttleKey = `integration:${clientAddress}`;
+  const lock = throttle.getStatus(throttleKey);
+  if (lock.locked) {
+    logger.info("integration.blocked", { path: url.pathname, client: clientAddress });
+    response.setHeader("Retry-After", String(Math.ceil(lock.retryAfterMs / 1000)));
+    sendJson(response, 429, { error: `연동키 인증 실패가 반복되어 ${formatRetryMinutes(lock.retryAfterMs)}분 동안 연동이 차단되었습니다.` });
     return false;
   }
+
+  const headerKey = request.headers["x-integration-key"];
+  const queryKey = url.searchParams.get("key");
+  let requestKey = headerKey;
+  if (!headerKey && queryKey) {
+    // A key in the URL can end up in proxy and tunnel logs, so it is only accepted on a
+    // direct local connection unless the transition switch is on.
+    if (!allowRemoteQueryKey && isProxiedRequest(request)) {
+      logger.info("integration.query_key_rejected", { path: url.pathname, client: clientAddress });
+      sendJson(response, 400, { error: "외부 접속에서는 연동키를 URL(key=)로 보낼 수 없습니다. X-Integration-Key 헤더로 보내 주세요." });
+      return false;
+    }
+    requestKey = queryKey;
+  }
+
+  if (!isValidIntegrationKey(requestKey)) {
+    const failure = throttle.recordFailure(throttleKey);
+    logger.info("integration.authentication_failed", { path: url.pathname, client: clientAddress, locked: failure.locked });
+    sendJson(response, failure.locked ? 429 : 401, { error: "연동키가 올바르지 않습니다." });
+    return false;
+  }
+  throttle.reset(throttleKey);
+  response.setHeader("Cache-Control", "no-store");
   return true;
+}
+
+function isValidIntegrationKey(value) {
+  if (typeof value !== "string" || !value) return false;
+  // Compare fixed-length digests so the check takes the same time for any input.
+  const digest = crypto.createHash("sha256").update(value).digest();
+  return crypto.timingSafeEqual(digest, integrationKeyDigest);
+}
+
+function isProxiedRequest(request) {
+  return PROXY_HEADERS.some(name => request.headers[name]);
+}
+
+function getClientAddress(request) {
+  // cloudflared sets CF-Connecting-IP; every tunnel request otherwise comes from 127.0.0.1.
+  return String(request.headers["cf-connecting-ip"] || request.socket?.remoteAddress || "unknown").trim();
 }
 
 function getRequestedMonth(url) {
   const month = url.searchParams.get("month") || getCurrentMonth();
-  if (!/^\d{4}-\d{2}$/.test(month)) {
-    const error = new Error("month는 YYYY-MM 형식으로 입력해 주세요.");
-    error.statusCode = 400;
-    throw error;
-  }
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw badRequest("month는 YYYY-MM 형식으로 입력해 주세요.");
   return month;
 }
 
@@ -904,15 +1048,44 @@ function getSessionId(request) {
 }
 
 function buildSessionCookie(sessionId) {
-  return `session=${encodeURIComponent(sessionId)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=28800`;
+  return `session=${encodeURIComponent(sessionId)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${SESSION_MAX_AGE_SECONDS}`;
 }
 
 async function readJsonBody(request) {
+  const declaredLength = Number(request.headers["content-length"] || 0);
+  if (declaredLength > MAX_BODY_BYTES) {
+    request.resume();
+    throw httpError(413, "요청 데이터가 너무 큽니다.");
+  }
   const chunks = [];
-  for await (const chunk of request) chunks.push(chunk);
+  let size = 0;
+  for await (const chunk of request) {
+    size += chunk.length;
+    if (size > MAX_BODY_BYTES) throw httpError(413, "요청 데이터가 너무 큽니다.");
+    chunks.push(chunk);
+  }
   const rawBody = Buffer.concat(chunks).toString("utf-8");
-  if (!rawBody) return {};
-  return JSON.parse(rawBody);
+  if (!rawBody.trim()) return {};
+  let body;
+  try {
+    body = JSON.parse(rawBody);
+  } catch {
+    throw badRequest("요청 데이터(JSON) 형식이 올바르지 않습니다.");
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    throw badRequest("요청 데이터는 JSON 객체여야 합니다.");
+  }
+  return body;
+}
+
+function classifyError(error) {
+  if (error && error.statusCode) return error;
+  const message = String(error?.message || "");
+  // SQLite constraint violations come from data the client sent, not from a server fault.
+  if (/UNIQUE constraint failed: employees\.name/.test(message)) return httpError(409, "같은 이름의 직원이 이미 있습니다.");
+  if (/UNIQUE constraint failed/.test(message)) return httpError(409, "이미 같은 데이터가 있습니다. 서버 최신본을 다시 불러와 주세요.");
+  if (/FOREIGN KEY constraint failed/.test(message)) return httpError(409, "연결된 데이터가 없거나 바뀌었습니다. 서버 최신본을 다시 불러와 주세요.");
+  return error;
 }
 
 function sendJson(response, statusCode, payload) {

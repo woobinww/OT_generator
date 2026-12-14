@@ -119,9 +119,32 @@ function createTables(database) {
 
     CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs(created_at);
     CREATE INDEX IF NOT EXISTS idx_audit_logs_event_type ON audit_logs(event_type);
+
+    CREATE TABLE IF NOT EXISTS auth_throttle (
+      key TEXT PRIMARY KEY,
+      failures INTEGER NOT NULL DEFAULT 0,
+      last_failed_at INTEGER NOT NULL DEFAULT 0,
+      locked_until INTEGER NOT NULL DEFAULT 0
+    );
   `);
   ensureUserRoleConstraint(database);
   ensureAttendanceRecordColumns(database);
+  // Row revisions let a save be checked row by row for concurrent edits.
+  ["employees", "work_records", "attendance_records"].forEach(table => {
+    const columns = new Set(database.prepare(`PRAGMA table_info(${table})`).all().map(column => column.name));
+    if (!columns.has("revision")) database.exec(`ALTER TABLE ${table} ADD COLUMN revision INTEGER NOT NULL DEFAULT 1`);
+  });
+  // Created after the users-table migration above, whose table rename would rewrite this foreign key.
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS sessions (
+      token_hash TEXT PRIMARY KEY,
+      user_id INTEGER NOT NULL,
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
+  `);
 }
 
 function ensureUserRoleConstraint(database) {

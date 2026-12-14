@@ -1,4 +1,7 @@
 const OtModel = require("../public/ot-model");
+const { badRequest, httpError } = require("./http-error");
+
+const MAX_AUDITED_CHANGES = 200;
 
 function importLocalData(database, localData, options = {}) {
   validateLocalData(localData);
@@ -120,6 +123,235 @@ function deleteMissingRows(database, localData) {
   return { deletedWorkRecords, deletedAttendanceRecords, deletedEmployees };
 }
 
+// Applies only the rows the client changed. Every row carries the revision the client last
+// saw; if another save changed that row since, nothing is written and the conflicts are returned.
+function applyChanges(database, changes, options = {}) {
+  const input = normalizeChanges(changes);
+  if (!options.allowEmployeeChanges && (input.employees.length || input.employeeOrder)) {
+    throw httpError(403, "근무 관리자 계정은 직원 정보를 변경할 수 없습니다.");
+  }
+
+  const conflicts = [];
+  const auditEntries = [];
+  const revisions = { employees: {}, records: {}, attendance: {} };
+  const deleted = { records: [], attendance: [] };
+  const idMap = {};
+
+  database.exec("BEGIN IMMEDIATE");
+  try {
+    const employeeIdMap = new Map();
+    database.prepare("SELECT id, name FROM employees").all().forEach(row => {
+      employeeIdMap.set(String(row.id), row.id);
+      employeeIdMap.set(row.name, row.id);
+    });
+    const employeeName = id => database.prepare("SELECT name FROM employees WHERE id = ?").get(id)?.name || String(id);
+    const check = (type, key, label, currentRevision, expectedRevision) => {
+      const current = currentRevision ?? null;
+      const expected = expectedRevision ?? null;
+      if (current !== expected) conflicts.push({ type, key, label });
+    };
+
+    // Employees: existing rows keep their position unless a new order is sent; new rows go last.
+    let nextOrder = Number(database.prepare("SELECT COALESCE(MAX(display_order), -1) + 1 AS next FROM employees").get().next);
+    input.employees.forEach(({ employee, expectedRevision }) => {
+      const clientId = String(employee.id || "");
+      const existing = /^\d+$/.test(clientId)
+        ? database.prepare("SELECT id, name, display_order AS displayOrder, revision FROM employees WHERE id = ?").get(Number(clientId))
+        : null;
+      if (!existing) {
+        const sameName = database.prepare("SELECT id FROM employees WHERE name = ?").get(employee.name || "");
+        if (sameName) {
+          conflicts.push({ type: "employee", key: clientId, label: `${employee.name} (같은 이름의 직원이 이미 있음)` });
+          return;
+        }
+      }
+      check("employee", clientId, employee.name || clientId, existing?.revision, expectedRevision);
+      if (conflicts.length) return;
+      const before = existing ? readEmployeeForAudit(database, existing.id) : null;
+      const index = existing ? existing.displayOrder : nextOrder++;
+      const savedId = upsertEmployee(database, existing ? { ...employee, id: String(existing.id) } : { ...employee, id: "" }, index);
+      if (!existing) idMap[clientId] = String(savedId);
+      employeeIdMap.set(clientId, savedId);
+      employeeIdMap.set(String(savedId), savedId);
+      employeeIdMap.set(employee.name, savedId);
+      auditEntries.push({ type: "employee", op: existing ? "update" : "create", name: employee.name, before, after: readEmployeeForAudit(database, savedId) });
+    });
+
+    if (!conflicts.length && input.employeeOrder) {
+      input.employeeOrder.forEach((clientId, index) => {
+        const id = employeeIdMap.get(String(clientId));
+        if (id) database.prepare("UPDATE employees SET display_order = ? WHERE id = ?").run(index, id);
+      });
+      auditEntries.push({ type: "employee", op: "reorder" });
+    }
+
+    input.recordDeletes.forEach(({ date, expectedRevision }) => {
+      const current = database.prepare("SELECT revision FROM work_records WHERE date = ?").get(date);
+      if (!current) return; // already gone: nothing to protect
+      check("record", date, `${date} 조출·야간 배정`, current.revision, expectedRevision);
+    });
+    input.records.forEach(({ record, expectedRevision }) => {
+      const current = database.prepare("SELECT revision FROM work_records WHERE date = ?").get(record.date);
+      check("record", record.date, `${record.date} 조출·야간 배정`, current?.revision, expectedRevision);
+    });
+
+    const resolveAttendance = item => {
+      const employeeId = employeeIdMap.get(String(item.employeeId || "")) || employeeIdMap.get(item.name || "");
+      return employeeId || null;
+    };
+    input.attendanceDeletes.forEach(item => {
+      const employeeId = resolveAttendance(item);
+      if (!employeeId) return;
+      const current = database.prepare("SELECT revision FROM attendance_records WHERE date = ? AND employee_id = ?").get(item.date, employeeId);
+      if (!current) return;
+      check("attendance", `${item.date}|${item.employeeId}`, `${item.date} ${employeeName(employeeId)} 근태`, current.revision, item.expectedRevision);
+    });
+    input.attendance.forEach(({ record, expectedRevision }) => {
+      const employeeId = resolveAttendance(record);
+      if (!employeeId) {
+        conflicts.push({ type: "attendance", key: `${record.date}|${record.employeeId}`, label: `${record.date} ${record.name || ""} 근태 (직원을 찾을 수 없음)` });
+        return;
+      }
+      const current = database.prepare("SELECT revision FROM attendance_records WHERE date = ? AND employee_id = ?").get(record.date, employeeId);
+      check("attendance", `${record.date}|${record.employeeId}`, `${record.date} ${employeeName(employeeId)} 근태`, current?.revision, expectedRevision);
+    });
+
+    if (conflicts.length) {
+      throw httpError(409, `다른 화면에서 먼저 바뀐 항목이 있어 저장하지 않았습니다: ${conflicts.slice(0, 5).map(item => item.label).join(", ")}${conflicts.length > 5 ? ` 외 ${conflicts.length - 5}건` : ""}. 서버 최신본을 다시 불러온 뒤 다시 입력해 주세요.`, { conflicts });
+    }
+
+    input.recordDeletes.forEach(({ date }) => {
+      const before = readRecordForAudit(database, date, employeeName);
+      if (!before) return;
+      database.prepare("DELETE FROM work_records WHERE date = ?").run(date);
+      deleted.records.push(date);
+      auditEntries.push({ type: "record", op: "delete", date, before, after: null });
+    });
+    input.records.forEach(({ record }) => {
+      const before = readRecordForAudit(database, record.date, employeeName);
+      upsertWorkRecord(database, record, employeeIdMap);
+      revisions.records[record.date] = database.prepare("SELECT revision FROM work_records WHERE date = ?").get(record.date).revision;
+      auditEntries.push({ type: "record", op: before ? "update" : "create", date: record.date, before, after: readRecordForAudit(database, record.date, employeeName) });
+    });
+    input.attendanceDeletes.forEach(item => {
+      const employeeId = resolveAttendance(item);
+      if (!employeeId) return;
+      const before = readAttendanceForAudit(database, item.date, employeeId);
+      if (!before) return;
+      database.prepare("DELETE FROM attendance_records WHERE date = ? AND employee_id = ?").run(item.date, employeeId);
+      deleted.attendance.push(`${item.date}|${item.employeeId}`);
+      auditEntries.push({ type: "attendance", op: "delete", date: item.date, name: employeeName(employeeId), before, after: null });
+    });
+    input.attendance.forEach(({ record }) => {
+      const employeeId = resolveAttendance(record);
+      const before = readAttendanceForAudit(database, record.date, employeeId);
+      upsertAttendanceRecord(database, record, employeeId);
+      const key = `${record.date}|${record.employeeId}`;
+      revisions.attendance[key] = database.prepare("SELECT revision FROM attendance_records WHERE date = ? AND employee_id = ?").get(record.date, employeeId).revision;
+      auditEntries.push({ type: "attendance", op: before ? "update" : "create", date: record.date, name: employeeName(employeeId), before, after: readAttendanceForAudit(database, record.date, employeeId) });
+    });
+
+    input.employees.forEach(({ employee }) => {
+      const clientId = String(employee.id || "");
+      const id = employeeIdMap.get(idMap[clientId] || clientId);
+      if (id) revisions.employees[idMap[clientId] || clientId] = database.prepare("SELECT revision FROM employees WHERE id = ?").get(id).revision;
+    });
+
+    let version = getSyncVersion(database);
+    const changed = auditEntries.length > 0;
+    if (changed) {
+      version += 1;
+      database.prepare("UPDATE sync_meta SET version = ?, updated_at = CURRENT_TIMESTAMP WHERE id = 1").run(version);
+    }
+    database.exec("COMMIT");
+
+    return {
+      summary: {
+        version,
+        employees: input.employees.length,
+        workRecords: input.records.length,
+        attendanceRecords: input.attendance.length,
+        deletedWorkRecords: deleted.records.length,
+        deletedAttendanceRecords: deleted.attendance.length
+      },
+      revisions,
+      deleted,
+      idMap,
+      auditEntries: auditEntries.slice(0, MAX_AUDITED_CHANGES),
+      auditTruncated: Math.max(0, auditEntries.length - MAX_AUDITED_CHANGES)
+    };
+  } catch (error) {
+    database.exec("ROLLBACK");
+    throw error;
+  }
+}
+
+function normalizeChanges(changes) {
+  if (!changes || typeof changes !== "object") throw badRequest("changes 객체가 필요합니다.");
+  const list = (value, name) => {
+    if (value === undefined) return [];
+    if (!Array.isArray(value)) throw badRequest(`changes.${name}는 배열이어야 합니다.`);
+    return value;
+  };
+  const datePattern = /^\d{4}-\d{2}-\d{2}$/;
+  const requireDate = (date, name) => {
+    if (!datePattern.test(String(date || ""))) throw badRequest(`changes.${name}의 날짜 형식이 올바르지 않습니다.`);
+    return String(date);
+  };
+  const revision = value => (value === null || value === undefined ? null : Number(value));
+  return {
+    employees: list(changes.employees, "employees").map(item => {
+      if (!item?.employee?.name) throw badRequest("이름이 없는 직원 데이터가 있습니다.");
+      return { employee: item.employee, expectedRevision: revision(item.expectedRevision) };
+    }),
+    employeeOrder: changes.employeeOrder === undefined || changes.employeeOrder === null ? null : list(changes.employeeOrder, "employeeOrder").map(String),
+    records: list(changes.records, "records").map(item => {
+      requireDate(item?.record?.date, "records");
+      return { record: item.record, expectedRevision: revision(item.expectedRevision) };
+    }),
+    recordDeletes: list(changes.recordDeletes, "recordDeletes").map(item => ({ date: requireDate(item?.date, "recordDeletes"), expectedRevision: revision(item.expectedRevision) })),
+    attendance: list(changes.attendance, "attendance").map(item => {
+      requireDate(item?.record?.date, "attendance");
+      return { record: item.record, expectedRevision: revision(item.expectedRevision) };
+    }),
+    attendanceDeletes: list(changes.attendanceDeletes, "attendanceDeletes").map(item => ({
+      date: requireDate(item?.date, "attendanceDeletes"),
+      employeeId: item.employeeId,
+      name: item.name,
+      expectedRevision: revision(item.expectedRevision)
+    }))
+  };
+}
+
+function readEmployeeForAudit(database, id) {
+  return database.prepare(`
+    SELECT name, hire_date AS hireDate, retire_date AS retireDate, mri_start_date AS mriStartDate,
+      ot_start_date AS otStartDate, night_start_date AS nightStartDate
+    FROM employees WHERE id = ?
+  `).get(id) || null;
+}
+
+function readRecordForAudit(database, date, employeeName) {
+  const row = database.prepare(`
+    SELECT mri_employee_id AS mri, xray_employee_id AS xray, night_mri_employee_id AS nightMri,
+      night_xray_employee_id AS nightXray, memo
+    FROM work_records WHERE date = ?
+  `).get(date);
+  if (!row) return null;
+  const name = id => (id ? employeeName(id) : "");
+  return { mri: name(row.mri), xray: name(row.xray), nightMri: name(row.nightMri), nightXray: name(row.nightXray), memo: row.memo };
+}
+
+function readAttendanceForAudit(database, date, employeeId) {
+  const row = database.prepare(`
+    SELECT ot, early_ot AS earlyOt, other_ot AS otherOt, ot_used AS otUsed, night_ot AS nightOt,
+      holiday_ot AS holidayOt, flex_ot AS flexOt,
+      CASE WHEN internal_off = '토요일OFF' THEN '토요일OFF' ELSE off END AS off, note
+    FROM attendance_records WHERE date = ? AND employee_id = ?
+  `).get(date, employeeId);
+  return row ? { ...row } : null;
+}
+
 function deleteEmployeeCompletely(database, employeeId) {
   const id = Number(employeeId);
   const employee = database.prepare("SELECT id, name FROM employees WHERE id = ?").get(id);
@@ -161,13 +393,13 @@ function deleteEmployeeCompletely(database, employeeId) {
 
 function validateLocalData(localData) {
   if (!localData || typeof localData !== "object") {
-    throw new Error("가져올 JSON 데이터 구조가 올바르지 않습니다.");
+    throw badRequest("가져올 JSON 데이터 구조가 올바르지 않습니다.");
   }
   if (!Array.isArray(localData.employees)) {
-    throw new Error("employees 배열이 필요합니다.");
+    throw badRequest("employees 배열이 필요합니다.");
   }
   if (!Array.isArray(localData.records)) {
-    throw new Error("records 배열이 필요합니다.");
+    throw badRequest("records 배열이 필요합니다.");
   }
   if (!Array.isArray(localData.attendanceRecords)) {
     localData.attendanceRecords = [];
@@ -191,7 +423,7 @@ function upsertEmployee(database, employee, index) {
   };
 
   if (!normalizedEmployee.name) {
-    throw new Error("이름이 없는 직원 데이터가 있습니다.");
+    throw badRequest("이름이 없는 직원 데이터가 있습니다.");
   }
 
   const existingEmployee = /^\d+$/.test(String(employee.id || ""))
@@ -208,6 +440,7 @@ function upsertEmployee(database, employee, index) {
           mri_start_date = NULLIF(?, ''),
           ot_start_date = NULLIF(?, ''),
           night_start_date = NULLIF(?, ''),
+          revision = revision + 1,
           updated_at = CURRENT_TIMESTAMP
       WHERE id = ?
     `).run(
@@ -272,6 +505,7 @@ function upsertWorkRecord(database, record, employeeIdMap) {
       night_mri_employee_id = excluded.night_mri_employee_id,
       night_xray_employee_id = excluded.night_xray_employee_id,
       memo = excluded.memo,
+      revision = work_records.revision + 1,
       updated_at = CURRENT_TIMESTAMP
   `).run(
     date,
@@ -287,11 +521,19 @@ function upsertAttendanceRecord(database, record, employeeId) {
   const date = record.date || "";
   if (!date) return;
 
-  const otParts = getOtParts(record);
+  let otParts;
+  let flexParts;
+  let noteParts;
+  try {
+    otParts = getOtParts(record);
+    flexParts = getFlexParts(record);
+    noteParts = getNoteParts(record, otParts, flexParts);
+  } catch (error) {
+    // OT values come from the client, so an invalid value is a bad request, not a server fault.
+    throw badRequest(`${date} ${record.name || ""} 근태: ${error.message}`.replace(/\s+/g, " "));
+  }
   const ot = otParts.otEarned + otParts.otUsed;
-  const flexParts = getFlexParts(record);
   const flexOt = flexParts.flexEarned + flexParts.flexUsed;
-  const noteParts = getNoteParts(record, otParts, flexParts);
   const internalOff = record.off === "토요일OFF" ? "토요일OFF" : "";
   const exportOff = record.off === "토요일OFF" ? "" : record.off || "";
 
@@ -334,6 +576,7 @@ function upsertAttendanceRecord(database, record, employeeId) {
       manual_note = excluded.manual_note,
       auto_note = excluded.auto_note,
       note = excluded.note,
+      revision = attendance_records.revision + 1,
       updated_at = CURRENT_TIMESTAMP
   `).run(
     date,
@@ -462,5 +705,5 @@ function toNumberOrZero(value) {
   return Number.isFinite(numberValue) ? numberValue : 0;
 }
 
-module.exports = { importLocalData, deleteEmployeeCompletely };
+module.exports = { importLocalData, applyChanges, deleteEmployeeCompletely };
 

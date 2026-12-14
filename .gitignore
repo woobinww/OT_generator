@@ -1,4 +1,5 @@
 # Local runtime/export data
+server-secrets.json
 data/
 backups/
 *.csv

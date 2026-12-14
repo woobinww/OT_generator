@@ -32,6 +32,11 @@ scheduleDailyBackup();
 
 const server = createServer(app);
 
+if (!process.env.INTEGRATION_KEY) {
+  console.warn("[경고] INTEGRATION_KEY가 지정되지 않아 기본 연동키를 사용합니다. 운영 PC에서는 server-secrets.json에 연동키를 지정하세요.");
+  logger.info("integration.default_key_in_use", {});
+}
+
 server.listen(port, host, () => {
   console.log(`영상의학과 근무·근태 관리 서버 실행 중: http://localhost:${port}`);
   logger.info("server.started", { host, port, pid: process.pid });

@@ -67,6 +67,7 @@ function createBackupManager(database, options = {}) {
     copyFileSync(item.path, stagingPath);
     try {
       verifyBackupFile(stagingPath);
+      clearSessions(stagingPath);
     } catch (error) {
       removeDatabaseFile(stagingPath);
       throw error;
@@ -141,6 +142,17 @@ function verifyBackupFile(filePath) {
   }
 }
 
+// Logins saved in an old backup must not come back to life after a restore.
+function clearSessions(filePath) {
+  const staged = new DatabaseSync(filePath);
+  try {
+    const hasSessions = staged.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sessions'").get();
+    if (hasSessions) staged.exec("DELETE FROM sessions");
+  } finally {
+    staged.close();
+  }
+}
+
 function removeDatabaseFile(filePath) {
   rmSync(filePath, { force: true });
   removeSidecarFiles(filePath);
@@ -153,6 +165,7 @@ function removeSidecarFiles(databasePath) {
 
 function withStatus(error, statusCode) {
   error.statusCode = statusCode;
+  error.expose = true;
   return error;
 }
 
