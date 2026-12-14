@@ -107,23 +107,56 @@ function deleteMissingRows(database, localData) {
     deletedWorkRecords += Number(result.changes || 0);
   });
 
-  const existingEmployees = database.prepare("SELECT id, name FROM employees").all();
-  existingEmployees.forEach(employee => {
-    if (employeeIds.has(String(employee.id)) || employeeNames.has(employee.name)) return;
+  // Employee deletion wipes attendance history, so a sync payload that omits an
+  // employee is rejected; deletion goes through deleteEmployeeCompletely with re-authentication.
+  const missingEmployees = database.prepare("SELECT id, name FROM employees").all()
+    .filter(employee => !employeeIds.has(String(employee.id)) && !employeeNames.has(employee.name));
+  if (missingEmployees.length) {
+    const error = new Error(`저장할 데이터에 없는 직원이 있습니다(${missingEmployees.map(employee => employee.name).join(", ")}). 직원 삭제는 직원 관리의 삭제 기능에서 관리자 확인 후에만 할 수 있습니다. 서버 최신본을 다시 불러와 주세요.`);
+    error.statusCode = 409;
+    throw error;
+  }
+
+  return { deletedWorkRecords, deletedAttendanceRecords, deletedEmployees };
+}
+
+function deleteEmployeeCompletely(database, employeeId) {
+  const id = Number(employeeId);
+  const employee = database.prepare("SELECT id, name FROM employees WHERE id = ?").get(id);
+  if (!employee) {
+    const error = new Error("삭제할 직원을 찾을 수 없습니다.");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  database.exec("BEGIN IMMEDIATE");
+  try {
+    const clearedAssignments = Number(database.prepare(`
+      SELECT
+        SUM(CASE WHEN mri_employee_id = ? THEN 1 ELSE 0 END)
+        + SUM(CASE WHEN xray_employee_id = ? THEN 1 ELSE 0 END)
+        + SUM(CASE WHEN night_mri_employee_id = ? THEN 1 ELSE 0 END)
+        + SUM(CASE WHEN night_xray_employee_id = ? THEN 1 ELSE 0 END) AS count
+      FROM work_records
+    `).get(id, id, id, id)?.count || 0);
     database.prepare(`
       UPDATE work_records
       SET mri_employee_id = CASE WHEN mri_employee_id = ? THEN NULL ELSE mri_employee_id END,
           xray_employee_id = CASE WHEN xray_employee_id = ? THEN NULL ELSE xray_employee_id END,
           night_mri_employee_id = CASE WHEN night_mri_employee_id = ? THEN NULL ELSE night_mri_employee_id END,
           night_xray_employee_id = CASE WHEN night_xray_employee_id = ? THEN NULL ELSE night_xray_employee_id END
-    `).run(employee.id, employee.id, employee.id, employee.id);
-    database.prepare("UPDATE users SET employee_id = NULL WHERE employee_id = ?").run(employee.id);
-    database.prepare("DELETE FROM attendance_records WHERE employee_id = ?").run(employee.id);
-    const result = database.prepare("DELETE FROM employees WHERE id = ?").run(employee.id);
-    deletedEmployees += Number(result.changes || 0);
-  });
-
-  return { deletedWorkRecords, deletedAttendanceRecords, deletedEmployees };
+    `).run(id, id, id, id);
+    const unlinkedUsers = Number(database.prepare("UPDATE users SET employee_id = NULL WHERE employee_id = ?").run(id).changes || 0);
+    const deletedAttendanceRecords = Number(database.prepare("DELETE FROM attendance_records WHERE employee_id = ?").run(id).changes || 0);
+    database.prepare("DELETE FROM employees WHERE id = ?").run(id);
+    const version = getSyncVersion(database) + 1;
+    database.prepare("UPDATE sync_meta SET version = ?, updated_at = CURRENT_TIMESTAMP WHERE id = 1").run(version);
+    database.exec("COMMIT");
+    return { employeeId: id, name: employee.name, deletedAttendanceRecords, clearedAssignments, unlinkedUsers, version };
+  } catch (error) {
+    database.exec("ROLLBACK");
+    throw error;
+  }
 }
 
 function validateLocalData(localData) {
@@ -429,5 +462,5 @@ function toNumberOrZero(value) {
   return Number.isFinite(numberValue) ? numberValue : 0;
 }
 
-module.exports = { importLocalData };
+module.exports = { importLocalData, deleteEmployeeCompletely };
 

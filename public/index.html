@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>영상의학과 근무·근태 관리</title>
-    <link rel="stylesheet" href="./styles.css">
+    <link rel="stylesheet" href="./styles.css?v=20261214-1">
   </head>
   <body>
     <section id="adminLoginScreen" class="admin-login-screen">
@@ -659,9 +659,38 @@
         </ul>
       </div>
     </dialog>
+
+    <dialog id="employeeDeleteDialog" class="help-dialog">
+      <div class="help-dialog-header">
+        <h2>직원 영구 삭제</h2>
+        <button id="employeeDeleteCloseButton" type="button">닫기</button>
+      </div>
+      <div class="help-dialog-body delete-dialog-body">
+        <p class="delete-warning" id="employeeDeleteWarning"></p>
+        <div class="delete-retire-hint">
+          <strong>퇴사한 직원이라면 삭제하지 말고 퇴사일을 입력하세요.</strong>
+          <p>퇴사일 이후에는 추천·선택·휴일근무 계산에서 자동으로 빠지고, 지난 근태와 배정 기록은 그대로 남습니다.</p>
+          <button id="employeeDeleteRetireButton" class="primary" type="button">퇴사일 입력하기</button>
+        </div>
+        <p class="muted">그래도 삭제하려면 현재 로그인한 관리자 ID와 비밀번호를 입력하세요. 삭제 직전 상태는 서버 백업으로 자동 보관됩니다.</p>
+        <label>
+          관리자 ID
+          <input id="employeeDeleteUsernameInput" type="text" autocomplete="username">
+        </label>
+        <label>
+          비밀번호
+          <input id="employeeDeletePasswordInput" type="password" autocomplete="current-password">
+        </label>
+        <p id="employeeDeleteError" class="message hidden"></p>
+        <div class="delete-dialog-actions">
+          <button id="employeeDeleteCancelButton" type="button">취소</button>
+          <button id="employeeDeleteConfirmButton" class="danger-button" type="button">영구 삭제</button>
+        </div>
+      </div>
+    </dialog>
     </div>
 
     <script src="./ot-model.js"></script>
-    <script src="./app.js?v=20260906-2"></script>
+    <script src="./app.js?v=20261214-1"></script>
   </body>
 </html>

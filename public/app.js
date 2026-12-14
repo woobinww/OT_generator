@@ -110,6 +110,15 @@ const elements = {
   algorithmHelpButton: document.querySelector("#algorithmHelpButton"),
   algorithmHelpDialog: document.querySelector("#algorithmHelpDialog"),
   algorithmHelpCloseButton: document.querySelector("#algorithmHelpCloseButton"),
+  employeeDeleteDialog: document.querySelector("#employeeDeleteDialog"),
+  employeeDeleteWarning: document.querySelector("#employeeDeleteWarning"),
+  employeeDeleteCloseButton: document.querySelector("#employeeDeleteCloseButton"),
+  employeeDeleteCancelButton: document.querySelector("#employeeDeleteCancelButton"),
+  employeeDeleteRetireButton: document.querySelector("#employeeDeleteRetireButton"),
+  employeeDeleteConfirmButton: document.querySelector("#employeeDeleteConfirmButton"),
+  employeeDeleteUsernameInput: document.querySelector("#employeeDeleteUsernameInput"),
+  employeeDeletePasswordInput: document.querySelector("#employeeDeletePasswordInput"),
+  employeeDeleteError: document.querySelector("#employeeDeleteError"),
   exportCsvButton: document.querySelector("#exportCsvButton"),
   exportAttendanceCsvButton: document.querySelector("#exportAttendanceCsvButton"),
   backupJsonButton: document.querySelector("#backupJsonButton"),
@@ -2176,14 +2185,86 @@ function editEmployee(employeeId) {
   elements.employeeNightStartDateInput.value = employee.nightStartDate || "";
 }
 
-async function deleteEmployee(employeeId) {
+let employeeDeleteTargetId = "";
+
+function deleteEmployee(employeeId) {
   const employee = appData.employees.find(item => item.id === employeeId);
   if (!employee) return;
-  if (!window.confirm(`${employee.name} 직원을 삭제할까요? 기존 기록은 이름 대신 '-'로 보일 수 있습니다.`)) return;
-  appData.employees = appData.employees.filter(item => item.id !== employeeId);
-  if (!await saveData()) return;
-  renderAll();
-  showMessage("직원이 삭제되었습니다.");
+  if (currentAdminRole !== "admin") {
+    showMessage("직원 삭제는 관리자 계정만 할 수 있습니다.", "error");
+    return;
+  }
+  if (pendingSaves || hasUnsavedChanges) {
+    showMessage("저장 중이거나 저장되지 않은 변경이 있습니다. 저장을 마치거나 서버 최신본을 불러온 뒤 다시 시도해 주세요.", "error");
+    return;
+  }
+
+  const attendanceCount = appData.attendanceRecords.filter(record => record.employeeId === employeeId).length;
+  const assignmentCount = appData.records.reduce((count, record) => count + [
+    record.mriEmployeeId, record.xrayEmployeeId, record.nightMriEmployeeId, record.nightXrayEmployeeId
+  ].filter(id => id === employeeId).length, 0);
+
+  employeeDeleteTargetId = employeeId;
+  elements.employeeDeleteWarning.textContent = `${employee.name} 직원을 삭제하면 근태 기록 ${attendanceCount}건과 조출·야간 배정 ${assignmentCount}건이 모두 영구 삭제되며 되돌릴 수 없습니다. 지난달 OT 합계와 외부 연동 자료도 함께 바뀝니다.`;
+  elements.employeeDeleteUsernameInput.value = "";
+  elements.employeeDeletePasswordInput.value = "";
+  elements.employeeDeleteError.classList.add("hidden");
+  elements.employeeDeleteConfirmButton.disabled = false;
+  elements.employeeDeleteDialog.showModal();
+  elements.employeeDeleteRetireButton.focus();
+}
+
+function closeEmployeeDeleteDialog() {
+  employeeDeleteTargetId = "";
+  elements.employeeDeletePasswordInput.value = "";
+  elements.employeeDeleteDialog.close();
+}
+
+function startRetireInsteadOfDelete() {
+  const employeeId = employeeDeleteTargetId;
+  closeEmployeeDeleteDialog();
+  setAdminView("management");
+  const employeePanel = document.querySelector("#employeeManagementPanel");
+  if (employeePanel) employeePanel.open = true;
+  editEmployee(employeeId);
+  // Focus after the dialog has finished returning focus to its opener.
+  setTimeout(() => {
+    elements.employeeRetireDateInput.scrollIntoView({ block: "center" });
+    elements.employeeRetireDateInput.focus();
+  }, 0);
+  showMessage("퇴사일을 입력하고 저장하면 지난 기록은 유지된 채 이후 배정에서 빠집니다.");
+}
+
+async function confirmEmployeeDelete() {
+  const employeeId = employeeDeleteTargetId;
+  const employee = appData.employees.find(item => item.id === employeeId);
+  if (!employee) return;
+  const username = elements.employeeDeleteUsernameInput.value.trim();
+  const password = elements.employeeDeletePasswordInput.value;
+  if (!username || !password) {
+    elements.employeeDeleteError.textContent = "관리자 ID와 비밀번호를 입력해 주세요.";
+    elements.employeeDeleteError.classList.remove("hidden");
+    return;
+  }
+
+  elements.employeeDeleteConfirmButton.disabled = true;
+  try {
+    const payload = await serverRequest(`/api/admin/employees/${encodeURIComponent(employeeId)}/delete`, {
+      method: "POST",
+      body: JSON.stringify({ username, password })
+    });
+    closeEmployeeDeleteDialog();
+    await loadServerCalendarMonth();
+    await loadServerUsersAndEmployees();
+    await loadServerMonthlySummary();
+    const { summary } = payload;
+    showMessage(`${summary.name} 직원을 삭제했습니다. 근태 ${summary.deletedAttendanceRecords}건, 배정 ${summary.clearedAssignments}건이 삭제되었습니다. 삭제 전 백업: ${payload.backup.fileName}`);
+  } catch (error) {
+    elements.employeeDeletePasswordInput.value = "";
+    elements.employeeDeleteError.textContent = error.message || "직원을 삭제하지 못했습니다.";
+    elements.employeeDeleteError.classList.remove("hidden");
+    elements.employeeDeleteConfirmButton.disabled = false;
+  }
 }
 
 async function moveEmployee(employeeId, direction) {
@@ -2991,6 +3072,14 @@ elements.algorithmHelpButton.addEventListener("click", () => {
 
 elements.algorithmHelpCloseButton.addEventListener("click", () => {
   elements.algorithmHelpDialog.close();
+});
+
+elements.employeeDeleteCloseButton.addEventListener("click", closeEmployeeDeleteDialog);
+elements.employeeDeleteCancelButton.addEventListener("click", closeEmployeeDeleteDialog);
+elements.employeeDeleteRetireButton.addEventListener("click", startRetireInsteadOfDelete);
+elements.employeeDeleteConfirmButton.addEventListener("click", confirmEmployeeDelete);
+elements.employeeDeletePasswordInput.addEventListener("keydown", event => {
+  if (event.key === "Enter") confirmEmployeeDelete();
 });
 
 elements.saveOtRecordButton.addEventListener("click", saveRecord);

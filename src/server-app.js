@@ -2,7 +2,7 @@ const { createReadStream, existsSync } = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { hashPassword, verifyPassword, getSyncVersion, writeAuditLog, getAuditLogs } = require("./database");
-const { importLocalData } = require("./migration");
+const { importLocalData, deleteEmployeeCompletely } = require("./migration");
 const { createLogger } = require("./logger");
 const { createBackupManager } = require("./backup");
 
@@ -287,6 +287,34 @@ async function handleApiRequest({ request, response, url, database, logger, back
       details: { targetUserId, role: body.role }
     });
     sendJson(response, 200, { ok: true });
+    return;
+  }
+
+  const employeeDeleteMatch = url.pathname.match(/^\/api\/admin\/employees\/(\d+)\/delete$/);
+  if (request.method === "POST" && employeeDeleteMatch) {
+    const session = requireRole(request, response, "admin");
+    if (!session) return;
+
+    const body = await readJsonBody(request);
+    const employeeId = Number(employeeDeleteMatch[1]);
+    // Re-authenticate: the credentials must belong to the admin who is logged in now.
+    const admin = database.prepare("SELECT id, username, password_hash, role FROM users WHERE id = ?").get(session.userId);
+    const credentialsValid = Boolean(admin)
+      && admin.role === "admin"
+      && String(body.username || "").trim() === admin.username
+      && verifyPassword(String(body.password || ""), admin.password_hash);
+    if (!credentialsValid) {
+      recordAudit(database, "employee.delete_auth_failed", session, { targetEmployeeId: employeeId });
+      sendJson(response, 403, { error: "관리자 ID 또는 비밀번호가 올바르지 않습니다. 현재 로그인한 관리자 계정으로 확인해 주세요." });
+      return;
+    }
+
+    const backup = backups.createBackup("before-delete");
+    const summary = deleteEmployeeCompletely(database, employeeId);
+    recordAudit(database, "employee.deleted", session, {
+      details: { ...summary, backupFileName: backup.fileName }
+    });
+    sendJson(response, 200, { ok: true, summary, backup: { fileName: backup.fileName } });
     return;
   }
 

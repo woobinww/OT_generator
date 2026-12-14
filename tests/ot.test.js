@@ -244,3 +244,114 @@ test('SQLite backup manager creates a complete snapshot and applies retention', 
   db.close();
   require('node:fs').rmSync(dir, { recursive: true, force: true });
 });
+
+async function startTestServer(t) {
+  const fsMod = require('node:fs');
+  const db = initializeDatabase(':memory:');
+  const logger = { access() {}, error() {}, info() {} };
+  const backupDirectory = fsMod.mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'ot-delete-backup-'));
+  const backupManager = createBackupManager(db, { directory: backupDirectory });
+  const server = createServer(createApp({ database: db, logger, backupManager }));
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    await new Promise(resolve => server.close(resolve));
+    db.close();
+    fsMod.rmSync(backupDirectory, { recursive: true, force: true });
+  });
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const login = async (username, password) => {
+    const response = await fetch(`${url}/api/auth/login`, { method: 'POST', body: JSON.stringify({ username, password }) });
+    assert.equal(response.status, 200);
+    return response.headers.get('set-cookie').split(';')[0];
+  };
+  return { db, url, login, backupManager };
+}
+
+test('employee deletion requires admin re-authentication and sync cannot delete employees', async t => {
+  const { db, url, login, backupManager } = await startTestServer(t);
+  const cookie = await login('admin', 'admin1234');
+  importLocalData(db, { employees: [{ id: 'A', name: 'A' }, { id: 'B', name: 'B' }],
+    records: [{ date: '2026-09-05', needsOt: true, mriEmployeeId: 'A', xrayEmployeeId: 'B' }],
+    attendanceRecords: [{ date: '2026-09-05', employeeId: 'A', earlyOt: 1, otherOt: 0 }, { date: '2026-09-06', employeeId: 'A', earlyOt: 0, otherOt: 2 }] }, { replace: true });
+  const full = (await (await fetch(`${url}/api/admin/data`, { headers: { cookie } })).json());
+  const [a, b] = full.data.employees;
+
+  // A full-sync save that drops an employee is refused and nothing changes.
+  const withoutA = { ...full.data, employees: [b], attendanceRecords: [] };
+  const sync = await fetch(`${url}/api/admin/import-local-data?replace=true`, { method: 'POST', headers: { cookie }, body: JSON.stringify({ data: withoutA, baseVersion: full.version }) });
+  assert.equal(sync.status, 409);
+  assert.equal(db.prepare('SELECT COUNT(*) AS c FROM attendance_records').get().c, 2);
+
+  const remove = body => fetch(`${url}/api/admin/employees/${a.id}/delete`, { method: 'POST', headers: { cookie }, body: JSON.stringify(body) });
+  assert.equal((await remove({ username: 'admin', password: 'wrong' })).status, 403);
+  assert.equal((await remove({ username: 'someone-else', password: 'admin1234' })).status, 403);
+  assert.equal(db.prepare('SELECT COUNT(*) AS c FROM employees').get().c, 2);
+
+  await fetch(`${url}/api/admin/users`, { method: 'POST', headers: { cookie }, body: JSON.stringify({ username: 'cal', password: 'pw', role: 'calendar_admin' }) });
+  const calCookie = await login('cal', 'pw');
+  const calendarAdminDelete = await fetch(`${url}/api/admin/employees/${a.id}/delete`, { method: 'POST', headers: { cookie: calCookie }, body: JSON.stringify({ username: 'cal', password: 'pw' }) });
+  assert.equal(calendarAdminDelete.status, 403);
+
+  const ok = await remove({ username: 'admin', password: 'admin1234' });
+  assert.equal(ok.status, 200);
+  const result = await ok.json();
+  assert.equal(result.summary.deletedAttendanceRecords, 2);
+  assert.equal(result.summary.clearedAssignments, 1);
+  assert.equal(result.summary.version, full.version + 1);
+  assert.match(result.backup.fileName, /-before-delete\.sqlite$/);
+  assert.ok(backupManager.listBackups().some(item => item.fileName === result.backup.fileName));
+  assert.equal(db.prepare('SELECT COUNT(*) AS c FROM employees').get().c, 1);
+  assert.equal(db.prepare('SELECT COUNT(*) AS c FROM attendance_records').get().c, 0);
+  const logs = (await (await fetch(`${url}/api/admin/audit-logs?limit=5`, { headers: { cookie } })).json()).logs;
+  assert.equal(logs[0].eventType, 'employee.deleted');
+});
+
+test('backup retention is kept separately per backup kind', () => {
+  const fsMod = require('node:fs');
+  const db = initializeDatabase(':memory:');
+  const dir = fsMod.mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'ot-retention-'));
+  const manager = createBackupManager(db, { directory: dir, retention: { startup: 2, manual: 3 } });
+  for (let i = 0; i < 5; i += 1) manager.createBackup('startup');
+  for (let i = 0; i < 4; i += 1) manager.createBackup('manual');
+  const kinds = manager.listBackups().map(item => item.kind);
+  assert.equal(kinds.filter(kind => kind === 'startup').length, 2);
+  assert.equal(kinds.filter(kind => kind === 'manual').length, 3);
+  db.close();
+  fsMod.rmSync(dir, { recursive: true, force: true });
+});
+
+test('backup restore secures the file first, rejects corrupt files and swaps the database', () => {
+  const fsMod = require('node:fs');
+  const pathMod = require('node:path');
+  const root = fsMod.mkdtempSync(pathMod.join(require('node:os').tmpdir(), 'ot-restore-'));
+  const dbPath = pathMod.join(root, 'live.sqlite');
+  const dir = pathMod.join(root, 'backups');
+  let db = initializeDatabase(dbPath);
+  const exits = [];
+  let manager = createBackupManager(db, { directory: dir, databasePath: dbPath, retention: 2, exit: code => exits.push(code) });
+  importLocalData(db, { employees: [{ id: 'A', name: 'A' }], records: [], attendanceRecords: [] }, { replace: true });
+  const oldest = manager.createBackup('manual');
+  manager.createBackup('manual');
+  importLocalData(db, { employees: [{ id: '1', name: 'A' }, { id: 'B', name: 'B' }], records: [], attendanceRecords: [] }, { replace: false });
+
+  // A corrupt backup is rejected before the live database is touched.
+  const corruptName = 'work-attendance-20200101T000000Z-manual.sqlite';
+  fsMod.writeFileSync(pathMod.join(dir, corruptName), 'not a database');
+  assert.throws(() => manager.restoreBackup(corruptName), error => error.statusCode === 422);
+  assert.equal(db.prepare('SELECT COUNT(*) AS c FROM employees').get().c, 2);
+  fsMod.rmSync(pathMod.join(dir, corruptName));
+
+  // Restoring the oldest backup while retention is full still works.
+  const result = manager.restoreBackup(oldest.fileName);
+  assert.equal(result.fileName, oldest.fileName);
+  assert.match(result.preRestoreBackup, /-before-restore\.sqlite$/);
+  assert.ok(!fsMod.readdirSync(dir).some(name => name.startsWith('.restore-staging')));
+  db = initializeDatabase(dbPath);
+  assert.deepEqual(db.prepare('SELECT name FROM employees').all().map(row => row.name), ['A']);
+  db.close();
+  return new Promise(resolve => setTimeout(() => {
+    assert.deepEqual(exits, [0]);
+    fsMod.rmSync(root, { recursive: true, force: true });
+    resolve();
+  }, 150));
+});
