@@ -218,7 +218,11 @@ function moveManagementPanels() {
   if (!managementGrid || typeof managementGrid.appendChild !== "function") return;
   [document.querySelector("#employeeManagementPanel"), document.querySelector("#serverAdminPanel")]
     .filter(Boolean)
-    .forEach(panel => managementGrid.appendChild(panel));
+    .forEach(panel => {
+      managementGrid.appendChild(panel);
+      // 관리 화면에는 이 패널들뿐이므로 접지 않고 펼쳐서 보여 준다.
+      panel.open = true;
+    });
 }
 
 function setAdminView(viewName = "calendar") {
@@ -302,6 +306,38 @@ function showMessage(message, type = "info") {
 
 function hideMessage() {
   elements.messageBox.classList.add("hidden");
+}
+
+// 브라우저 기본 confirm() 대신 쓰는 확인 창. 확인을 누르면 true, 취소·Esc·바깥 클릭이면 false.
+function confirmAction(message, { title = "확인", confirmLabel = "확인", danger = false } = {}) {
+  const dialog = document.querySelector("#confirmDialog");
+  const okButton = document.querySelector("#confirmDialogOkButton");
+  const cancelButton = document.querySelector("#confirmDialogCancelButton");
+  document.querySelector("#confirmDialogTitle").textContent = title;
+  document.querySelector("#confirmDialogMessage").textContent = message;
+  okButton.textContent = confirmLabel;
+  okButton.classList.toggle("danger-button", danger);
+  okButton.classList.toggle("primary", !danger);
+
+  return new Promise(resolve => {
+    let confirmed = false;
+    const onOk = () => { confirmed = true; dialog.close(); };
+    const onCancel = () => dialog.close();
+    const onBackdropClick = event => { if (event.target === dialog) dialog.close(); };
+    const onClose = () => {
+      okButton.removeEventListener("click", onOk);
+      cancelButton.removeEventListener("click", onCancel);
+      dialog.removeEventListener("click", onBackdropClick);
+      resolve(confirmed);
+    };
+    okButton.addEventListener("click", onOk);
+    cancelButton.addEventListener("click", onCancel);
+    dialog.addEventListener("click", onBackdropClick);
+    dialog.addEventListener("close", onClose, { once: true });
+    dialog.showModal();
+    // 되돌리기 어려운 작업은 실수로 Enter를 눌러도 실행되지 않게 취소에 먼저 초점을 둔다.
+    (danger ? cancelButton : okButton).focus();
+  });
 }
 
 function moveFeedbackToPopup(sectionName) {
@@ -1344,18 +1380,29 @@ function renderAttendanceRecords() {
     .filter(record => record.date === selectedDate)
     .sort((a, b) => a.name.localeCompare(b.name, "ko"));
 
+  // 0은 "-"로 흐리게 보여 실제 값이 눈에 띄게 한다.
+  const hours = value => Number(value)
+    ? escapeHtml(String(value))
+    : '<span class="muted">-</span>';
+  // OT는 합계 한 칸에 보여 주고, 사용 시간이 있으면 한 시간/사용 내역을 아래에 작게 붙인다.
+  const otCell = record => Number(record.otUsed)
+    ? `${hours(record.ot)}<small class="attendance-ot-breakdown">한 ${escapeHtml(String(record.otEarned))} / 사용 ${escapeHtml(String(record.otUsed))}</small>`
+    : hours(record.ot);
+
+  if (!rows.length) {
+    elements.attendanceTableBody.innerHTML = '<tr><td colspan="8" class="muted table-empty">이 날짜에 입력된 근태가 없습니다.</td></tr>';
+    return;
+  }
+
   elements.attendanceTableBody.innerHTML = rows.map(record => `
     <tr>
-      <td>${escapeHtml(record.date)}</td>
       <td>${escapeHtml(record.name)}</td>
-      <td>${record.ot}</td>
-      <td>${record.otEarned}</td>
-      <td>${record.otUsed}</td>
-      <td>${record.nightOt}</td>
-      <td>${record.holidayOt}</td>
-      <td>${record.flexOt}</td>
-      <td>${escapeHtml(record.off)}</td>
-      <td>${escapeHtml(record.note)}</td>
+      <td>${otCell(record)}</td>
+      <td>${hours(record.nightOt)}</td>
+      <td>${hours(record.holidayOt)}</td>
+      <td>${hours(record.flexOt)}</td>
+      <td>${record.off ? escapeHtml(record.off) : '<span class="muted">-</span>'}</td>
+      <td class="attendance-note-cell">${escapeHtml(record.note)}</td>
       <td>
         <button class="small-button" data-action="edit-attendance" data-date="${escapeHtml(record.date)}" data-employee-id="${escapeHtml(record.employeeId)}">수정</button>
         <button class="small-button" data-action="delete-attendance" data-date="${escapeHtml(record.date)}" data-employee-id="${escapeHtml(record.employeeId)}">삭제</button>
@@ -1566,6 +1613,8 @@ function renderFairness() {
   `;
 }
 
+const CALENDAR_WEEKDAY_LABELS = ["일", "월", "화", "수", "목", "금", "토"];
+
 function renderCalendar() {
   const selectedDate = elements.selectedDateInput.value;
   const [year, month] = selectedDate.split("-").map(Number);
@@ -1628,7 +1677,7 @@ function renderCalendar() {
     const hasDateMemo = Boolean(dateMemos[dateText]?.trim());
     cells.push(`
       <button class="${classes.join(" ")}" type="button" data-date="${dateText}">
-        <span class="calendar-day-watermark" aria-hidden="true">${day}</span>
+        <span class="calendar-day-number">${day}<span class="calendar-day-weekday">${CALENDAR_WEEKDAY_LABELS[weekday]}</span></span>
         ${hasDateMemo ? '<span class="calendar-day-memo-icon" data-date-memo aria-label="메모 있음" title="메모 있음"></span>' : ""}
         <span class="calendar-day-info">
           <span class="${otText ? "calendar-day-note" : "calendar-day-note-empty"}" data-tooltip="${escapeHtml(dayTooltipText)}">${escapeHtml(otText || "-")}</span>
@@ -1848,6 +1897,12 @@ function openDateInputMenu(event) {
   const saturdayMenuItem = menu.querySelector('[data-input-section="saturday-off"]');
   const isSaturday = getWeekday(elements.selectedDateInput.value) === 6;
   saturdayMenuItem.classList.toggle("hidden", !isSaturday || Boolean(elements.attendanceNameSelect.value));
+  // 야간근무는 화·금요일에만 있다. 다른 요일이라도 이미 야간 기록이 있으면 고칠 수 있게 보여 준다.
+  const nightMenuItem = menu.querySelector('[data-input-section="night"]');
+  const selectedWeekday = getWeekday(elements.selectedDateInput.value);
+  const selectedRecord = appData.records.find(item => item.date === elements.selectedDateInput.value);
+  const hasNightRecord = Boolean(selectedRecord?.nightMriEmployeeId || selectedRecord?.nightXrayEmployeeId);
+  nightMenuItem.classList.toggle("hidden", selectedWeekday !== 2 && selectedWeekday !== 5 && !hasNightRecord);
 
   menu.classList.remove("hidden");
   const menuRect = menu.getBoundingClientRect();
@@ -2051,7 +2106,7 @@ async function saveSaturdayOff() {
     return;
   }
 
-  if (!window.confirm(`${date} 토요일 OFF ${offEmployees.length}명을 저장하고, 나머지 재직 직원에게 holidayOt 4시간을 입력할까요?`)) {
+  if (!await confirmAction(`${date} 토요일 OFF ${offEmployees.length}명을 저장하고, 나머지 재직 직원에게 휴일 OT 4시간을 입력할까요?`, { title: "토요일 OFF 저장", confirmLabel: "저장" })) {
     return;
   }
 
@@ -2120,7 +2175,7 @@ async function saveAttendanceRecord() {
     return;
   }
   if (toNumberOrZero(elements.attendanceFlexEarnedInput.value) !== 0 && !elements.attendanceFlexReasonInput.value.trim()) {
-    showMessage("flexOt 한 시간을 입력한 경우 flexOt 이유를 반드시 입력해 주세요.", "error");
+    showMessage("탄력 한 시간을 입력했다면 탄력 사유도 입력해 주세요.", "error");
     return;
   }
   syncAttendanceNoteWithOtInputs();
@@ -2174,7 +2229,7 @@ async function saveAnnualLeaveRecords() {
     const record = getAttendanceRecord(date, name);
     return record && (record.off !== "연차" || hasAttendanceConflict(record));
   });
-  if (conflictingDates.length && !window.confirm(`${conflictingDates.join(", ")}에 다른 근태 기록이 있습니다. 연차와 함께 저장할까요?`)) {
+  if (conflictingDates.length && !await confirmAction(`${conflictingDates.join(", ")}에 다른 근태 기록이 있습니다. 연차와 함께 저장할까요?`, { title: "연차 저장", confirmLabel: "함께 저장" })) {
     return;
   }
 
@@ -2194,7 +2249,7 @@ async function saveAnnualLeaveRecords() {
 
 async function deleteAttendanceRecord(date, employeeId) {
   const name = getEmployeeName(employeeId);
-  if (!window.confirm(`${date} ${name} 근태 기록을 삭제할까요? 배정된 조출·야간 시간은 유지됩니다.`)) return;
+  if (!await confirmAction(`${date} ${name} 근태 기록을 삭제할까요? 배정된 조출·야간 시간은 유지됩니다.`, { title: "근태 기록 삭제", confirmLabel: "삭제", danger: true })) return;
 
   if (!ensureOtSplit(date, employeeId)) return;
   const existing = getAttendanceRecord(date, employeeId);
@@ -2278,7 +2333,7 @@ async function saveRecord() {
   const confirmText = needsOt || hasNightInput
     ? `${date} 기록을 확정할까요?`
     : `${date}에 조기출근/야간근무가 없는 것으로 저장할까요?`;
-  if (!window.confirm(confirmText)) return;
+  if (!await confirmAction(confirmText, { title: "날짜 기록 확정", confirmLabel: "확정" })) return;
 
   for (const value of [mriOtValue, xrayOtValue, nightMriOtValue, nightXrayOtValue]) {
     if (!Number.isFinite(Number(value)) || Number(value) < 0) {
@@ -2433,7 +2488,7 @@ function editRecord(dateText) {
 }
 
 async function deleteRecord(dateText) {
-  if (!window.confirm(`${dateText} 기록을 삭제할까요?`)) return;
+  if (!await confirmAction(`${dateText} 기록을 삭제할까요?`, { title: "날짜 기록 삭제", confirmLabel: "삭제", danger: true })) return;
   if (!reconcileAssignments(dateText, { needsOt: false }, {})) return;
   appData.records = appData.records.filter(record => record.date !== dateText);
   if (!await saveData()) return;
@@ -2514,7 +2569,7 @@ function restoreJson(file) {
       validateImportedData(parsedData);
       const restoredData = normalizeData(parsedData);
 
-      if (!window.confirm("현재 브라우저에 저장된 데이터를 백업 파일 내용으로 교체할까요?")) {
+      if (!await confirmAction("현재 브라우저에 저장된 데이터를 백업 파일 내용으로 교체할까요?", { title: "JSON 복원", confirmLabel: "교체", danger: true })) {
         return;
       }
 
@@ -2634,7 +2689,7 @@ async function loadServerSyncState() {
 
 async function reloadServerLatestData() {
   if (pendingSaves) return;
-  if (hasUnsavedChanges && !window.confirm("저장되지 않은 변경을 버리고 서버 최신본을 불러올까요? 필요하면 먼저 JSON 백업으로 보관해 주세요.")) return;
+  if (hasUnsavedChanges && !await confirmAction("저장되지 않은 변경을 버리고 서버 최신본을 불러올까요? 필요하면 먼저 JSON 백업으로 보관해 주세요.", { title: "서버 최신본 불러오기", confirmLabel: "변경 버리고 불러오기", danger: true })) return;
   try {
     await loadServerCalendarMonth();
     await loadServerUsersAndEmployees();
@@ -2666,7 +2721,7 @@ async function loadServerBackups() {
 
 async function restoreServerBackup() {
   const fileName = elements.serverBackupSelect.value;
-  if (!fileName || !window.confirm(`${fileName}으로 서버를 복원할까요? 현재 데이터는 복원 전에 자동 백업됩니다.`)) return;
+  if (!fileName || !await confirmAction(`${fileName}으로 서버를 복원할까요? 현재 데이터는 복원 전에 자동 백업됩니다.`, { title: "서버 백업 복원", confirmLabel: "복원", danger: true })) return;
   try {
     await serverRequest("/api/admin/backups/restore", { method: "POST", body: JSON.stringify({ fileName }) });
     setServerStatus("복원을 완료했습니다. 서버가 재시작되므로 잠시 후 페이지를 새로고침해 주세요.");
@@ -2822,7 +2877,7 @@ async function loginServerAdmin(usernameOverride = "", passwordOverride = "") {
 
 async function logoutServerAdmin() {
   if (pendingSaves) return;
-  if (hasUnsavedChanges && !window.confirm("저장되지 않은 변경이 있습니다. 로그아웃할까요?")) return;
+  if (hasUnsavedChanges && !await confirmAction("저장되지 않은 변경이 있습니다. 로그아웃할까요?", { title: "로그아웃", confirmLabel: "로그아웃" })) return;
   try {
     await serverRequest("/api/auth/logout", { method: "POST", body: "{}" });
     serverAutoSyncEnabled = false;
@@ -2843,7 +2898,7 @@ async function importLocalBackupToServer() {
     return;
   }
 
-  if (!window.confirm("선택한 JSON 백업 데이터를 서버 DB로 가져올까요? 같은 직원/날짜 데이터는 갱신됩니다.")) {
+  if (!await confirmAction("선택한 JSON 백업 데이터를 서버 DB로 가져올까요? 같은 직원/날짜 데이터는 갱신됩니다.", { title: "서버 DB로 가져오기", confirmLabel: "가져오기" })) {
     return;
   }
 
@@ -3031,7 +3086,7 @@ async function changeServerUserRole(userId) {
       setServerStatus("변경할 권한을 선택해 주세요.", "error");
       return;
     }
-    if (!window.confirm(`선택한 계정 권한을 ${getRoleLabel(role)}로 변경할까요?`)) {
+    if (!await confirmAction(`선택한 계정 권한을 ${getRoleLabel(role)}로 변경할까요?`, { title: "권한 변경", confirmLabel: "변경" })) {
       await loadServerUsersAndEmployees();
       return;
     }
@@ -3132,6 +3187,9 @@ elements.dateInputMenu.addEventListener("click", event => {
   if (!button) return;
   const sectionName = button.dataset.inputSection;
   closeDateInputMenu();
+  // 새 입력창을 열 때는 이전 작업의 안내·경고 문구를 지운다.
+  hideMessage();
+  setWarnings([]);
   if (sectionName === "saturday-off") {
     setInputSectionVisibility("");
     saturdayOffPopupOpen = true;
@@ -3163,6 +3221,7 @@ document.querySelectorAll("[data-close-saturday-off]").forEach(button => {
 document.addEventListener("click", event => {
   if (pendingSaves) return;
   if (
+    event.target.closest("dialog") ||
     event.target.closest("#dateInputMenu") ||
     event.target.closest("button[data-date]") ||
     event.target.closest("#otInputSection, #nightInputSection, #attendanceInputSection, #annualLeaveCalendar, #dateMemoPopup, .saturday-off-box")
@@ -3177,6 +3236,8 @@ document.addEventListener("click", event => {
 document.addEventListener("keydown", event => {
   if (pendingSaves) return;
   if (event.key !== "Escape") return;
+  // 확인 창 등 대화상자가 열려 있으면 Esc는 그 창만 닫는다.
+  if (document.querySelector("dialog[open]")) return;
   closeDateInputMenu();
   setInputSectionVisibility("");
   closeDateMemoPopup();
@@ -3337,7 +3398,7 @@ elements.employeeForm.addEventListener("submit", async event => {
   const existingIndex = appData.employees.findIndex(item => item.id === id);
   if (existingIndex >= 0) {
     const previousName = appData.employees[existingIndex].name;
-    if (previousName !== name && !window.confirm("직원 이름을 변경하면 종합근태관리 프로그램의 직원 이름도 함께 변경해야 합니다. 계속 저장할까요?")) {
+    if (previousName !== name && !await confirmAction("직원 이름을 변경하면 종합근태관리 프로그램의 직원 이름도 함께 변경해야 합니다. 계속 저장할까요?", { title: "직원 이름 변경", confirmLabel: "계속 저장" })) {
       return;
     }
     appData.employees[existingIndex] = employee;

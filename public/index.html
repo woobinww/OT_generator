@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>영상의학과 근무·근태 관리</title>
-    <link rel="stylesheet" href="./styles.css?v=20261214-1">
+    <link rel="stylesheet" href="./styles.css?v=20261217-3">
   </head>
   <body>
     <section id="adminLoginScreen" class="admin-login-screen">
@@ -106,9 +106,9 @@
                       <th>OT 총 합계</th>
                       <th>OT 한 시간</th>
                       <th>OT 사용</th>
-                      <th>nightOt</th>
-                      <th>holidayOt</th>
-                      <th>flexOt</th>
+                      <th>야간 OT</th>
+                      <th>휴일 OT</th>
+                      <th>탄력</th>
                       <th>연차</th>
                       <th>전반</th>
                       <th>후반</th>
@@ -231,20 +231,20 @@
                 <div class="attendance-grid">
                   <label>
                     기타 OT <span id="attendanceEarlyOtLabel">(조출: 0시간)</span>
-                  <input id="attendanceOtInput" type="number" min="0" step="0.5" placeholder="조출 외 발생 시간">
+                  <input id="attendanceOtInput" type="number" min="0" step="0.5" placeholder="시간">
                   <small id="attendanceOtTotal" aria-live="polite"></small>
                   </label>
                   <label>
                     OT 사용 시간
-                  <input id="attendanceOtUsedInput" type="number" step="0.5" placeholder="-4">
+                  <input id="attendanceOtUsedInput" type="number" step="0.5" placeholder="시간">
                   </label>
                   <label>
                     야간 OT
-                    <input id="attendanceNightOtInput" type="number" step="0.5" placeholder="야간 초과">
+                    <input id="attendanceNightOtInput" type="number" step="0.5" placeholder="시간">
                   </label>
                   <label>
                     휴일 OT
-                    <input id="attendanceHolidayOtInput" type="number" step="0.5" placeholder="휴일 근무">
+                    <input id="attendanceHolidayOtInput" type="number" step="0.5" placeholder="시간">
                   </label>
                 </div>
               </fieldset>
@@ -254,15 +254,15 @@
                 <div class="attendance-grid">
                   <label>
                     탄력 한 시간
-                  <input id="attendanceFlexEarnedInput" type="number" step="0.5" placeholder="0.5">
+                  <input id="attendanceFlexEarnedInput" type="number" step="0.5" placeholder="시간">
                   </label>
                   <label>
                     탄력 사유
-                  <input id="attendanceFlexReasonInput" type="text" placeholder="촬영 지연 등">
+                  <input id="attendanceFlexReasonInput" type="text" placeholder="예: 촬영 지연">
                   </label>
                   <label>
                     탄력 사용 시간
-                  <input id="attendanceFlexUsedInput" type="number" step="0.5" placeholder="-1 또는 1">
+                  <input id="attendanceFlexUsedInput" type="number" step="0.5" placeholder="시간">
                   </label>
                 </div>
               </fieldset>
@@ -297,20 +297,20 @@
             <fieldset class="attendance-group">
               <legend>메모</legend>
               <label>
-                수동입력 note
+                직접 입력 메모
                 <input id="attendanceManualNoteInput" type="text" placeholder="직접 적을 특이사항">
               </label>
               <label>
-                저장되는 최종 note
-                <input id="attendanceAutoNoteInput" type="text" placeholder="수동입력 note와 자동문구가 합쳐져 표시됩니다." readonly>
-                <span class="muted small-note inline-note">CSV/API의 note에 실제로 저장될 문구를 미리 보여줍니다.</span>
+                저장될 메모 (미리보기)
+                <input id="attendanceAutoNoteInput" type="text" placeholder="직접 입력 메모와 자동문구가 합쳐져 표시됩니다." readonly>
+                <span class="muted small-note inline-note">직접 입력한 메모와 자동 문구를 합친 내용입니다. 외부 연동 CSV의 note 칸에 이대로 저장됩니다.</span>
               </label>
             </fieldset>
             <div class="button-row">
               <button id="saveAttendanceButton" class="primary" type="button">근태 저장</button>
               <button id="resetAttendanceButton" type="button">근태 입력 초기화</button>
             </div>
-            <p class="muted small-note">외부 연동 CSV의 ot와 flexOt는 각각 한 시간과 사용 시간을 합산해 저장합니다. 사용 시간은 양수로 입력해도 자동으로 음수 처리됩니다.</p>
+            <p class="muted small-note">외부 연동 CSV에는 OT와 탄력을 각각 &quot;한 시간 + 사용 시간&quot;으로 합산해 저장합니다. 사용 시간은 양수로 입력해도 자동으로 음수 처리됩니다.</p>
           </section>
 
           <section id="dateMemoPopup" class="date-memo-popup hidden" aria-label="날짜 메모">
@@ -520,23 +520,20 @@
           <div class="section-title">
             <div>
               <p class="eyebrow">근태 기록</p>
-              <h2>선택 날짜 개인 근태</h2>
+              <h2>선택 날짜 개인 근태 <span class="input-date-context" data-input-date></span></h2>
             </div>
           </div>
           <div class="table-wrap">
-            <table>
+            <table class="compact-table">
               <thead>
                 <tr>
-                  <th>날짜</th>
                   <th>이름</th>
-                  <th>OT 총 합계</th>
-                  <th>OT 한 시간</th>
-                  <th>OT 사용</th>
-                  <th>nightOt</th>
-                  <th>holidayOt</th>
-                  <th>flexOt</th>
-                  <th>off</th>
-                  <th>note</th>
+                  <th title="한 시간과 사용 시간을 합친 값">OT</th>
+                  <th>야간 OT</th>
+                  <th>휴일 OT</th>
+                  <th>탄력</th>
+                  <th>휴무</th>
+                  <th>메모</th>
                   <th>관리</th>
                 </tr>
               </thead>
@@ -688,9 +685,22 @@
         </div>
       </div>
     </dialog>
+
+    <dialog id="confirmDialog" class="help-dialog confirm-dialog" aria-labelledby="confirmDialogTitle">
+      <div class="help-dialog-header">
+        <h2 id="confirmDialogTitle">확인</h2>
+      </div>
+      <div class="help-dialog-body delete-dialog-body">
+        <p id="confirmDialogMessage" class="confirm-dialog-message"></p>
+        <div class="delete-dialog-actions">
+          <button id="confirmDialogCancelButton" type="button">취소</button>
+          <button id="confirmDialogOkButton" class="primary" type="button">확인</button>
+        </div>
+      </div>
+    </dialog>
     </div>
 
     <script src="./ot-model.js"></script>
-    <script src="./app.js?v=20261214-2"></script>
+    <script src="./app.js?v=20261217-3"></script>
   </body>
 </html>

@@ -29,6 +29,7 @@ function browser() {
     elements.selectedDateInput.value = '2026-09-05';
     renderAll = () => {}; loadSelectedRecordIntoForm = () => {};
     loadServerMonthlySummary = async () => {};
+    confirmAction = async () => true;
   `, context);
   return { run: code => vm.runInContext(code, context), nodes, context };
 }

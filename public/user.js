@@ -198,6 +198,8 @@ async function loadCalendar() {
   }
 }
 
+const WEEKDAY_LABELS = ["일", "월", "화", "수", "목", "금", "토"];
+
 function renderCalendar(month, data, viewerEmployeeId) {
   const [year, monthNumber] = month.split("-").map(Number);
   const firstDate = new Date(year, monthNumber - 1, 1);
@@ -225,7 +227,7 @@ function renderCalendar(month, data, viewerEmployeeId) {
     if (weekday === 6) dayClasses.push("is-saturday");
     cells.push(`
       <div class="${dayClasses.join(" ")}">
-        <div class="calendar-day-watermark" aria-hidden="true">${day}</div>
+        <div class="calendar-day-number">${day}<span class="calendar-day-weekday">${WEEKDAY_LABELS[weekday]}</span></div>
         <div class="calendar-day-info">
           <span class="${dayContent.otText ? "calendar-day-note" : "calendar-day-note-empty"}">${escapeHtml(dayContent.otText || "-")}</span>
           <span class="${dayContent.middleText ? "calendar-day-note calendar-day-note-off" : "calendar-day-note-empty"}">${escapeHtml(dayContent.middleText || "-")}</span>
