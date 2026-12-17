@@ -1677,6 +1677,7 @@ function renderCalendar() {
     const hasDateMemo = Boolean(dateMemos[dateText]?.trim());
     cells.push(`
       <button class="${classes.join(" ")}" type="button" data-date="${dateText}">
+        <span class="calendar-day-watermark" aria-hidden="true">${day}</span>
         <span class="calendar-day-number">${day}<span class="calendar-day-weekday">${CALENDAR_WEEKDAY_LABELS[weekday]}</span></span>
         ${hasDateMemo ? '<span class="calendar-day-memo-icon" data-date-memo aria-label="메모 있음" title="메모 있음"></span>' : ""}
         <span class="calendar-day-info">

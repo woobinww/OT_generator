@@ -342,12 +342,31 @@ input:focus-visible {
   margin: 0.8rem 0;
 }
 
-.calendar-day-number {
-  color: #3f4d46;
-  font-size: 0.82rem;
+/* PC 달력: 날짜는 칸 뒤에 크게 흐리게 깔아 내용 줄을 차지하지 않게 한다. */
+.calendar-day-watermark {
+  bottom: -0.55rem;
+  color: rgba(31, 107, 78, 0.13);
+  font-size: 4.7rem;
   font-weight: 900;
+  font-style: italic;
   line-height: 1;
-  margin-bottom: 0.3rem;
+  pointer-events: none;
+  position: absolute;
+  right: 0.15rem;
+  user-select: none;
+}
+
+.calendar-day.is-sunday .calendar-day-watermark {
+  color: rgba(197, 54, 44, 0.16);
+}
+
+.calendar-day.is-saturday .calendar-day-watermark {
+  color: rgba(31, 95, 168, 0.16);
+}
+
+/* 작은 날짜·요일 라벨은 휴대폰 목록 보기에서만 쓴다. */
+.calendar-day-number {
+  display: none;
 }
 
 .calendar-day-weekday {
@@ -364,17 +383,18 @@ input:focus-visible {
 
 .calendar-day.is-today .calendar-day-number {
   background: var(--primary);
-  border-radius: 999px;
   color: #fff;
-  display: inline-block;
-  padding: 0.15rem 0.4rem;
 }
 
 .calendar-day-info {
   display: flex;
   flex-direction: column;
   gap: 0.16rem;
+  height: 100%;
+  justify-content: space-between;
   min-width: 0;
+  position: relative;
+  z-index: 1;
 }
 
 .calendar-day-note,
@@ -530,19 +550,30 @@ input:focus-visible {
     display: none;
   }
 
+  /* 목록 보기에서는 배경 숫자 대신 왼쪽 칸에 날짜·요일을 둔다. */
+  .calendar-day-watermark {
+    display: none;
+  }
+
   .calendar-day-number {
     align-items: center;
+    color: #3f4d46;
     display: flex;
     flex-direction: column;
     font-size: 1.05rem;
+    font-weight: 900;
     gap: 0.15rem;
+    line-height: 1;
     margin: 0;
   }
 
   .calendar-day.is-today .calendar-day-number {
     border-radius: 10px;
-    display: flex;
     padding: 0.3rem 0;
+  }
+
+  .calendar-day-info {
+    height: auto;
   }
 
   .calendar-day-weekday {

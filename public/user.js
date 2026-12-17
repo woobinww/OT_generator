@@ -227,6 +227,7 @@ function renderCalendar(month, data, viewerEmployeeId) {
     if (weekday === 6) dayClasses.push("is-saturday");
     cells.push(`
       <div class="${dayClasses.join(" ")}">
+        <div class="calendar-day-watermark" aria-hidden="true">${day}</div>
         <div class="calendar-day-number">${day}<span class="calendar-day-weekday">${WEEKDAY_LABELS[weekday]}</span></div>
         <div class="calendar-day-info">
           <span class="${dayContent.otText ? "calendar-day-note" : "calendar-day-note-empty"}">${escapeHtml(dayContent.otText || "-")}</span>
