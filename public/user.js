@@ -200,6 +200,11 @@ async function loadCalendar() {
 
 const WEEKDAY_LABELS = ["일", "월", "화", "수", "목", "금", "토"];
 
+// 달력 칸 글줄: 칸이 좁으면 "/" 뒤에서 줄을 바꿔 이름이 잘리지 않게 한다.
+function calendarNoteHtml(text) {
+  return escapeHtml(text).replace(/\//g, "/<wbr>");
+}
+
 function renderCalendar(month, data, viewerEmployeeId) {
   const [year, monthNumber] = month.split("-").map(Number);
   const firstDate = new Date(year, monthNumber - 1, 1);
@@ -230,9 +235,9 @@ function renderCalendar(month, data, viewerEmployeeId) {
         <div class="calendar-day-watermark" aria-hidden="true">${day}</div>
         <div class="calendar-day-number">${day}<span class="calendar-day-weekday">${WEEKDAY_LABELS[weekday]}</span></div>
         <div class="calendar-day-info">
-          <span class="${dayContent.otText ? "calendar-day-note" : "calendar-day-note-empty"}">${escapeHtml(dayContent.otText || "-")}</span>
-          <span class="${dayContent.middleText ? "calendar-day-note calendar-day-note-off" : "calendar-day-note-empty"}">${escapeHtml(dayContent.middleText || "-")}</span>
-          <span class="${dayContent.nightText ? "calendar-day-note calendar-day-note-night" : "calendar-day-note-empty calendar-day-note-night"}">${escapeHtml(dayContent.nightText || "-")}</span>
+          <span class="${dayContent.otText ? "calendar-day-note" : "calendar-day-note-empty"}">${calendarNoteHtml(dayContent.otText || "-")}</span>
+          <span class="${dayContent.middleText ? "calendar-day-note calendar-day-note-off" : "calendar-day-note-empty"}">${calendarNoteHtml(dayContent.middleText || "-")}</span>
+          <span class="${dayContent.nightText ? "calendar-day-note calendar-day-note-night" : "calendar-day-note-empty calendar-day-note-night"}">${calendarNoteHtml(dayContent.nightText || "-")}</span>
         </div>
       </div>
     `);

@@ -1615,6 +1615,11 @@ function renderFairness() {
 
 const CALENDAR_WEEKDAY_LABELS = ["일", "월", "화", "수", "목", "금", "토"];
 
+// 달력 칸 글줄: 칸이 좁으면 "/" 뒤에서 줄을 바꿔 이름이 잘리지 않게 한다.
+function calendarNoteHtml(text) {
+  return escapeHtml(text).replace(/\//g, "/<wbr>");
+}
+
 function renderCalendar() {
   const selectedDate = elements.selectedDateInput.value;
   const [year, month] = selectedDate.split("-").map(Number);
@@ -1681,9 +1686,9 @@ function renderCalendar() {
         <span class="calendar-day-number">${day}<span class="calendar-day-weekday">${CALENDAR_WEEKDAY_LABELS[weekday]}</span></span>
         ${hasDateMemo ? '<span class="calendar-day-memo-icon" data-date-memo aria-label="메모 있음" title="메모 있음"></span>' : ""}
         <span class="calendar-day-info">
-          <span class="${otText ? "calendar-day-note" : "calendar-day-note-empty"}" data-tooltip="${escapeHtml(dayTooltipText)}">${escapeHtml(otText || "-")}</span>
-          <span class="${middleText ? "calendar-day-note calendar-day-note-off" : "calendar-day-note-empty"}" data-tooltip="${escapeHtml(dayTooltipText)}">${escapeHtml(middleText || "-")}</span>
-          <span class="${nightText ? "calendar-day-note calendar-day-note-night" : "calendar-day-note-empty calendar-day-note-night"}" data-tooltip="${escapeHtml(dayTooltipText)}">${escapeHtml(nightText || "-")}</span>
+          <span class="${otText ? "calendar-day-note" : "calendar-day-note-empty"}" data-tooltip="${escapeHtml(dayTooltipText)}">${calendarNoteHtml(otText || "-")}</span>
+          <span class="${middleText ? "calendar-day-note calendar-day-note-off" : "calendar-day-note-empty"}" data-tooltip="${escapeHtml(dayTooltipText)}">${calendarNoteHtml(middleText || "-")}</span>
+          <span class="${nightText ? "calendar-day-note calendar-day-note-night" : "calendar-day-note-empty calendar-day-note-night"}" data-tooltip="${escapeHtml(dayTooltipText)}">${calendarNoteHtml(nightText || "-")}</span>
         </span>
       </button>
     `);

@@ -405,10 +405,11 @@ input:focus-visible {
   font-weight: 800;
   line-height: 1.25;
   min-height: 0.95rem;
-  overflow: hidden;
+  /* 칸이 좁으면 "/" 뒤에서 줄을 바꾸고, 이름 중간에서는 끊지 않는다. */
+  overflow-wrap: anywhere;
   padding: 0.05rem 0.22rem;
-  text-overflow: ellipsis;
   white-space: pre-line;
+  word-break: keep-all;
 }
 
 .calendar-day-note-empty {

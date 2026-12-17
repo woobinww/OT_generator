@@ -486,9 +486,10 @@ th {
   font-size: 0.76rem;
   font-weight: 700;
   line-height: 1.25;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  /* 칸이 좁으면 말줄임 대신 "/" 뒤에서 줄을 바꾼다(이름 중간에서는 끊지 않음). */
+  overflow-wrap: anywhere;
+  white-space: normal;
+  word-break: keep-all;
 }
 
 .calendar-day-note-empty {
