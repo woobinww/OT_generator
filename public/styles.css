@@ -1,17 +1,17 @@
 :root {
-  --bg: #f4f7f2;
+  --bg: #eef2f7;
   --panel: #ffffff;
-  --ink: #1c241f;
-  --muted: #66736c;
-  --line: #dce5dd;
-  --primary: #1f6b4e;
-  --primary-dark: #144b36;
+  --ink: #0f172a;
+  --muted: #64748b;
+  --line: #e2e8f0;
+  --primary: #2563eb;
+  --primary-dark: #1d4ed8;
   --good: #137a4b;
   --caution: #b87900;
   --danger: #c5362c;
-  --mri: #dff1ea;
+  --mri: #e8efff;
   --xray: #fff0d3;
-  --shadow: 0 8px 24px rgba(25, 47, 36, 0.08);
+  --shadow: 0 1px 2px rgba(15, 23, 42, 0.06), 0 0 0 1px rgba(15, 23, 42, 0.04);
 }
 
 * {
@@ -21,8 +21,8 @@
 body {
   margin: 0;
   background:
-    radial-gradient(circle at top left, rgba(31, 107, 78, 0.16), transparent 34rem),
-    linear-gradient(135deg, #f8fbf6 0%, var(--bg) 55%, #edf4ec 100%);
+    radial-gradient(circle at top left, rgba(37, 99, 235, 0.16), transparent 34rem),
+    linear-gradient(135deg, #f8fafc 0%, var(--bg) 55%, #eef2f7 100%);
   color: var(--ink);
   font-family: "Malgun Gothic", "Apple SD Gothic Neo", sans-serif;
   font-size: 90%;
@@ -163,8 +163,8 @@ td {
 }
 
 th {
-  background: #f5f8f5;
-  color: #405149;
+  background: #f8fafc;
+  color: #334155;
   font-size: 0.86rem;
 }
 
@@ -236,7 +236,7 @@ th {
 
 .panel {
   background: rgba(255, 255, 255, 0.92);
-  border: 1px solid rgba(220, 229, 221, 0.9);
+  border: 1px solid rgba(226, 232, 240, 0.9);
   border-radius: 16px;
   box-shadow: var(--shadow);
   padding: 1rem;
@@ -251,7 +251,7 @@ th {
 
 .admin-login-card {
   background: rgba(255, 255, 255, 0.94);
-  border: 1px solid rgba(220, 229, 221, 0.9);
+  border: 1px solid rgba(226, 232, 240, 0.9);
   border-radius: 28px;
   box-shadow: var(--shadow);
   display: grid;
@@ -303,7 +303,7 @@ th {
 }
 
 .calendar-box {
-  background: #f8fbf7;
+  background: #f8fafc;
   border: 1px solid var(--line);
   border-radius: 20px;
   font-size: 111.111%;
@@ -390,7 +390,7 @@ th {
 
 .calendar-day.is-today:not(.is-selected) {
   border-color: var(--primary);
-  box-shadow: inset 0 0 0 2px rgba(31, 107, 78, 0.18);
+  box-shadow: inset 0 0 0 2px rgba(37, 99, 235, 0.18);
 }
 
 .calendar-day.just-saved {
@@ -403,16 +403,16 @@ th {
   }
   20%, 55% {
     border-color: var(--primary);
-    box-shadow: 0 0 0 3px rgba(31, 107, 78, 0.32);
+    box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.32);
   }
 }
 
 .calendar-day.has-record:not(.is-selected) {
-  background: #eef7f2;
+  background: #eef4ff;
 }
 
 .calendar-day.has-record.is-selected {
-  background: #eef7f2;
+  background: #eef4ff;
 }
 
 .calendar-day.needs-time-input:not(.is-selected) {
@@ -428,7 +428,7 @@ th {
 /* PC 달력: 날짜는 칸 뒤에 크게 흐리게 깔아 내용 줄을 차지하지 않게 한다. */
 .calendar-day-watermark {
   bottom: -0.55rem;
-  color: rgba(31, 107, 78, 0.13);
+  color: rgba(37, 99, 235, 0.13);
   font-size: 4.7rem;
   font-weight: 900;
   font-style: italic;
@@ -503,9 +503,9 @@ th {
 }
 
 .calendar-tooltip {
-  background: rgba(28, 36, 31, 0.94);
+  background: rgba(15, 23, 42, 0.94);
   border-radius: 12px;
-  box-shadow: 0 12px 30px rgba(20, 34, 26, 0.22);
+  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.22);
   color: #fff;
   font-size: 0.86rem;
   font-weight: 700;
@@ -527,7 +527,7 @@ th {
 }
 
 .employee-capability-card {
-  background: #f8fbf7;
+  background: #f8fafc;
   border: 1px solid var(--line);
   border-radius: 16px;
   display: grid;
@@ -558,7 +558,7 @@ th {
   background: #ffffff;
   border: 1px solid var(--line);
   border-radius: 10px;
-  box-shadow: 0 10px 24px rgba(20, 35, 24, 0.18);
+  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.18);
   display: grid;
   gap: 0.25rem;
   min-width: 7rem;
@@ -584,7 +584,7 @@ th {
 #nightInputSection,
 #attendanceInputSection {
   background-color: #ffffff;
-  box-shadow: 0 16px 36px rgba(20, 35, 24, 0.2);
+  box-shadow: 0 16px 36px rgba(15, 23, 42, 0.2);
   left: 50%;
   margin: 0;
   max-height: calc(100vh - 2rem);
@@ -598,7 +598,7 @@ th {
 
 /* 입력창이 열려 있으면 뒤 화면을 어둡게 한다. 배경을 누르면 기존 바깥 클릭 처리로 닫힌다. */
 body:has(#otInputSection:not(.hidden), #nightInputSection:not(.hidden), #attendanceInputSection:not(.hidden), #dateMemoPopup:not(.hidden), .saturday-off-box.is-popup)::before {
-  background: rgba(20, 32, 26, 0.38);
+  background: rgba(15, 23, 42, 0.38);
   content: "";
   inset: 0;
   position: fixed;
@@ -609,7 +609,7 @@ body:has(#otInputSection:not(.hidden), #nightInputSection:not(.hidden), #attenda
   background: #f3f7fb;
   border: 1px solid #cbdbe8;
   border-radius: 14px;
-  box-shadow: 0 16px 36px rgba(20, 35, 24, 0.2);
+  box-shadow: 0 16px 36px rgba(15, 23, 42, 0.2);
   left: 50%;
   margin: 0;
   max-height: calc(100vh - 2rem);
@@ -749,8 +749,8 @@ body:has(#otInputSection:not(.hidden), #nightInputSection:not(.hidden), #attenda
 }
 
 #otInputSection {
-  background: #f1f8f4;
-  border: 1px solid #cfe3d7;
+  background: #f5f8ff;
+  border: 1px solid #c7d7fe;
   border-radius: 14px;
   padding: 1rem;
 }
@@ -780,7 +780,7 @@ body:has(#otInputSection:not(.hidden), #nightInputSection:not(.hidden), #attenda
 }
 
 #attendanceInputSection .attendance-groups-row .attendance-group:first-child {
-  background: #edf8f2;
+  background: #eef4ff;
 }
 
 #attendanceInputSection .attendance-groups-row .attendance-group:last-child {
@@ -984,7 +984,7 @@ button.annual-leave-calendar-day:hover,
 
 .saturday-off-box.is-popup {
   background: #fff8e8;
-  box-shadow: 0 16px 36px rgba(20, 35, 24, 0.2);
+  box-shadow: 0 16px 36px rgba(15, 23, 42, 0.2);
   left: 50%;
   margin: 0;
   max-height: calc(100vh - 2rem);
@@ -1248,7 +1248,7 @@ button.annual-leave-calendar-day:hover,
 }
 
 .pill {
-  background: #e6efe7;
+  background: #e2e8f0;
 }
 
 .status-card,
@@ -1261,13 +1261,13 @@ button.annual-leave-calendar-day:hover,
 }
 
 .status-card {
-  background: #f5f8f5;
+  background: #f8fafc;
   border: 1px solid var(--line);
 }
 
 .message {
-  background: #e9f5ef;
-  border: 1px solid #b7dccb;
+  background: #e8efff;
+  border: 1px solid #c7d7fe;
   color: var(--primary-dark);
 }
 
@@ -1302,7 +1302,7 @@ button.annual-leave-calendar-day:hover,
 }
 
 .good {
-  background: #dff4e9;
+  background: #e0eaff;
   color: var(--good);
 }
 
@@ -1332,7 +1332,7 @@ button.annual-leave-calendar-day:hover,
 }
 
 .help-dialog::backdrop {
-  background: rgba(16, 29, 22, 0.45);
+  background: rgba(15, 23, 42, 0.45);
 }
 
 .help-dialog-header {
@@ -1379,7 +1379,7 @@ button.annual-leave-calendar-day:hover,
 }
 
 .delete-retire-hint {
-  background: #e9f5ef;
+  background: #e8efff;
   border-radius: 12px;
   display: grid;
   gap: 0.5rem;
@@ -1441,17 +1441,303 @@ button.annual-leave-calendar-day:hover,
   white-space: pre-line;
 }
 
+
+/* ───────── 네이비 대시보드 테마 ───────── */
+:root {
+  --navy: #0f1e36;
+  --navy-2: #1b2d4d;
+  --navy-text: #a9b6cc;
+  --night: #7c3aed;
+  --night-soft: #f1eafe;
+}
+
+body {
+  background: var(--bg);
+}
+
+.topbar {
+  background: var(--navy);
+  color: #fff;
+  gap: 1.6rem;
+  justify-content: flex-start;
+  margin-bottom: 1.3rem;
+  min-height: 3.75rem;
+  padding: 0 clamp(1rem, 3vw, 1.75rem);
+}
+
+.topbar-brand {
+  align-items: center;
+  display: flex;
+  gap: 0.6rem;
+}
+
+.topbar h1 {
+  font-size: 1rem;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+
+.brand-mark {
+  background: linear-gradient(135deg, #3b82f6, #6366f1);
+  border-radius: 8px;
+  display: grid;
+  font-size: 0.78rem;
+  font-weight: 800;
+  height: 1.75rem;
+  place-items: center;
+  width: 1.75rem;
+}
+
+.admin-view-switcher {
+  align-self: stretch;
+  gap: 0.2rem;
+  margin-left: 0;
+}
+
+.admin-view-switcher button,
+.admin-view-switcher button.active {
+  background: transparent;
+  border: 0;
+  border-bottom: 3px solid transparent;
+  border-radius: 0;
+  color: var(--navy-text);
+  font-size: 0.9rem;
+  padding: 0 0.9rem;
+}
+
+.admin-view-switcher button:hover {
+  color: #fff;
+}
+
+.admin-view-switcher button.active {
+  border-bottom-color: #60a5fa;
+  color: #fff;
+}
+
+.topbar-actions {
+  margin-left: auto;
+}
+
+.topbar-actions button {
+  background: var(--navy-2);
+  border: 1px solid #2f4570;
+  border-radius: 50%;
+  color: #fff;
+  height: 2rem;
+  padding: 0;
+  width: 2rem;
+}
+
+.topbar-actions button:hover {
+  border-color: #60a5fa;
+}
+
+.panel {
+  background: #fff;
+  border: 0;
+  border-radius: 12px;
+}
+
+.status-card {
+  border-radius: 10px;
+}
+
+/* 달력 칸: 왼쪽 색 띠로 상태를 보여 준다. */
+.calendar-day {
+  border-color: var(--line);
+  border-radius: 6px;
+}
+
+.calendar-day::before {
+  background: transparent;
+  bottom: 0;
+  content: "";
+  left: 0;
+  position: absolute;
+  top: 0;
+  width: 4px;
+  z-index: 2;
+}
+
+.calendar-day.has-ot::before {
+  background: var(--primary);
+}
+
+.calendar-day.has-night::before {
+  background: var(--night);
+}
+
+.calendar-day.has-ot.has-night::before {
+  background: linear-gradient(var(--primary) 50%, var(--night) 50%);
+}
+
+.calendar-day.is-unassigned::before {
+  background: repeating-linear-gradient(var(--danger) 0 6px, transparent 6px 10px);
+}
+
+.calendar-day.has-record:not(.is-selected) {
+  background: #fff;
+}
+
+.calendar-day.is-today:not(.is-selected) {
+  background: #f5f8ff;
+}
+
+.calendar-day-info {
+  padding-left: 0.2rem;
+}
+
+.note-label {
+  font-size: 0.7rem;
+  font-weight: 800;
+  margin-right: 0.15rem;
+}
+
+.note-label-ot {
+  color: var(--primary);
+}
+
+.note-label-night {
+  color: var(--night);
+}
+
+.calendar-day-note-off {
+  background: #fff4e0;
+  border-radius: 5px;
+  color: #b45309;
+  padding: 0 0.3rem;
+  width: fit-content;
+}
+
+/* 공정성 막대 그래프 */
+.fairness-chart {
+  margin-bottom: 1rem;
+}
+
+.fairness-chart:empty {
+  display: none;
+}
+
+.fairness-chart-plot,
+.fairness-names {
+  display: grid;
+  gap: 0.45rem;
+  grid-template-columns: repeat(var(--fairness-columns, 8), minmax(0, 1fr));
+}
+
+.fairness-chart-plot {
+  align-items: end;
+  border-bottom: 1px solid var(--line);
+  height: 9rem;
+  position: relative;
+}
+
+.fairness-bar {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  justify-content: flex-end;
+}
+
+.fairness-bar-night {
+  background: var(--night);
+  border-radius: 4px 4px 0 0;
+  opacity: 0.8;
+}
+
+.fairness-bar-ot {
+  background: var(--primary);
+}
+
+.fairness-bar-night[style*="height:0%"] + .fairness-bar-ot {
+  border-radius: 4px 4px 0 0;
+}
+
+.fairness-average {
+  border-top: 1.5px dashed #94a3b8;
+  left: 0;
+  position: absolute;
+  right: 0;
+}
+
+.fairness-average span {
+  background: #fff;
+  color: var(--muted);
+  font-size: 0.7rem;
+  padding: 0 0.25rem;
+  position: absolute;
+  right: 0;
+  top: -1.1rem;
+}
+
+.fairness-names {
+  color: var(--muted);
+  font-size: 0.72rem;
+  margin-top: 0.3rem;
+  text-align: center;
+}
+
+.fairness-names span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fairness-legend {
+  color: var(--muted);
+  display: flex;
+  font-size: 0.75rem;
+  font-weight: 700;
+  gap: 0.8rem;
+  justify-content: flex-end;
+  margin-top: 0.4rem;
+}
+
+.fairness-legend span::before {
+  border-radius: 3px;
+  content: "";
+  display: inline-block;
+  height: 0.6rem;
+  margin-right: 0.3rem;
+  vertical-align: -0.05rem;
+  width: 0.6rem;
+}
+
+.fairness-legend .ot::before {
+  background: var(--primary);
+}
+
+.fairness-legend .night::before {
+  background: var(--night);
+}
+
 @media (max-width: 980px) {
-  .topbar,
   .layout {
     display: block;
+  }
+
+  .topbar {
+    flex-wrap: wrap;
+    gap: 0.4rem 1rem;
+    padding-bottom: 0;
+    padding-top: 0.6rem;
+  }
+
+  .topbar-actions {
+    margin-top: 0;
+  }
+
+  .admin-view-switcher {
+    min-height: 2.6rem;
+    order: 3;
+    width: 100%;
   }
 
   .layout-column {
     display: block;
   }
 
-  .topbar-actions,
   .panel {
     margin-top: 1rem;
   }
@@ -1523,7 +1809,7 @@ button.annual-leave-calendar-day:hover,
 
   .calendar-day-number {
     align-items: center;
-    color: #3f4d46;
+    color: #334155;
     display: flex;
     flex-direction: column;
     font-size: 1.05rem;

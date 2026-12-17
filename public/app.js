@@ -1595,6 +1595,8 @@ function renderMonthlySummary() {
     .filter(item => isEmployeeRelevantForMonth(item.employee, monthKey) || item.total > 0 || item.night > 0 || item.saturdayWork > 0)
     .sort((a, b) => b.total - a.total || b.night - a.night || a.employee.name.localeCompare(b.employee.name, "ko"));
 
+  renderFairnessChart(rows);
+
   elements.monthlySummaryBody.innerHTML = rows.map(item => `
     <tr>
       <td>${escapeHtml(item.employee.name)}</td>
@@ -1603,6 +1605,34 @@ function renderMonthlySummary() {
       <td>${item.saturdayWork}</td>
     </tr>
   `).join("");
+}
+
+// 직원별 조출(파랑)·야간(보라) 횟수 막대 그래프와 조출 평균선
+function renderFairnessChart(rows) {
+  const chart = document.querySelector("#fairnessChart");
+  if (!chart) return;
+  if (!rows.length) {
+    chart.innerHTML = "";
+    return;
+  }
+  const max = Math.max(1, ...rows.map(item => item.total + item.night));
+  const average = rows.reduce((sum, item) => sum + item.total, 0) / rows.length;
+  const bars = rows.map(item => `
+    <div class="fairness-bar" title="${escapeHtml(item.employee.name)} · 조출 ${item.total}회 · 야간 ${item.night}회">
+      <span class="fairness-bar-night" style="height:${item.night / max * 100}%"></span>
+      <span class="fairness-bar-ot" style="height:${item.total / max * 100}%"></span>
+    </div>
+  `).join("");
+  const names = rows.map(item => `<span>${escapeHtml(getGivenNameOnlyByName(item.employee.name))}</span>`).join("");
+  chart.style?.setProperty?.("--fairness-columns", rows.length);
+  chart.innerHTML = `
+    <div class="fairness-chart-plot">
+      ${bars}
+      <div class="fairness-average" style="bottom:${average / max * 100}%"><span>조출 평균 ${average.toFixed(1)}</span></div>
+    </div>
+    <div class="fairness-names">${names}</div>
+    <div class="fairness-legend"><span class="ot">조출</span><span class="night">야간</span></div>
+  `;
 }
 
 function renderFairness() {
@@ -1617,7 +1647,10 @@ const CALENDAR_WEEKDAY_LABELS = ["일", "월", "화", "수", "목", "금", "토"
 
 // 달력 칸 글줄: 칸이 좁으면 "/" 뒤에서 줄을 바꿔 이름이 잘리지 않게 한다.
 function calendarNoteHtml(text) {
-  return escapeHtml(text).replace(/\//g, "/<wbr>");
+  const html = escapeHtml(text).replace(/\//g, "/<wbr>");
+  return html
+    .replace(/^조(?::\s?|$)/, '<b class="note-label note-label-ot">조출</b> ')
+    .replace(/^야간(?::\s?|$)/, '<b class="note-label note-label-night">야간</b> ');
 }
 
 function renderCalendar() {
@@ -1678,6 +1711,10 @@ function renderCalendar() {
         : `야간: ${getGivenNameOnly(record.nightMriEmployeeId)}/${getGivenNameOnly(record.nightXrayEmployeeId)}`
       : "";
     const middleText = buildCalendarMiddleText(dateText, adminOnlyMyAttendance ? adminEmployeeId : "");
+    // 왼쪽 색 띠: 조출(파랑) / 야간(보라) / 오늘인데 아직 입력 없음(빨강 점선)
+    if (otText) classes.push("has-ot");
+    if (nightText) classes.push("has-night");
+    if (dateText === todayText && weekday >= 1 && weekday <= 5 && !record && !adminOnlyMyAttendance) classes.push("is-unassigned");
     const dayTooltipText = buildCalendarTooltipText(dateText, record, middleText, missingWorkTime, adminOnlyMyAttendance ? adminEmployeeId : "");
     const hasDateMemo = Boolean(dateMemos[dateText]?.trim());
     cells.push(`

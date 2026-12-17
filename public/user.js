@@ -202,7 +202,10 @@ const WEEKDAY_LABELS = ["일", "월", "화", "수", "목", "금", "토"];
 
 // 달력 칸 글줄: 칸이 좁으면 "/" 뒤에서 줄을 바꿔 이름이 잘리지 않게 한다.
 function calendarNoteHtml(text) {
-  return escapeHtml(text).replace(/\//g, "/<wbr>");
+  const html = escapeHtml(text).replace(/\//g, "/<wbr>");
+  return html
+    .replace(/^조(?::\s?|$)/, '<b class="note-label note-label-ot">조출</b> ')
+    .replace(/^야간?(?::\s?|$)/, '<b class="note-label note-label-night">야간</b> ');
 }
 
 function renderCalendar(month, data, viewerEmployeeId) {
@@ -227,6 +230,9 @@ function renderCalendar(month, data, viewerEmployeeId) {
     const hasData = dayContent.otText || dayContent.middleText || dayContent.nightText;
     const dayClasses = ["calendar-day"];
     if (hasData) dayClasses.push("has-data");
+    // 왼쪽 색 띠: 조출(파랑) / 야간(보라)
+    if (dayContent.otText) dayClasses.push("has-ot");
+    if (dayContent.nightText) dayClasses.push("has-night");
     if (dateText === todayText) dayClasses.push("is-today");
     if (weekday === 0) dayClasses.push("is-sunday");
     if (weekday === 6) dayClasses.push("is-saturday");

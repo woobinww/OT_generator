@@ -1,12 +1,12 @@
 :root {
-  --bg: #f4f7f2;
-  --ink: #1c241f;
-  --muted: #66736c;
-  --line: #dce5dd;
-  --primary: #1f6b4e;
+  --bg: #eef2f7;
+  --ink: #0f172a;
+  --muted: #64748b;
+  --line: #e2e8f0;
+  --primary: #2563eb;
   --danger: #c5362c;
   --panel: #ffffff;
-  --shadow: 0 18px 45px rgba(25, 47, 36, 0.11);
+  --shadow: 0 1px 2px rgba(15, 23, 42, 0.06), 0 0 0 1px rgba(15, 23, 42, 0.04);
 }
 
 * {
@@ -14,7 +14,7 @@
 }
 
 body {
-  background: linear-gradient(135deg, #f8fbf6 0%, var(--bg) 100%);
+  background: linear-gradient(135deg, #f8fafc 0%, var(--bg) 100%);
   color: var(--ink);
   font-family: "Malgun Gothic", "Apple SD Gothic Neo", sans-serif;
   margin: 0;
@@ -122,7 +122,7 @@ input {
 
 .panel {
   background: rgba(255, 255, 255, 0.94);
-  border: 1px solid rgba(220, 229, 221, 0.9);
+  border: 1px solid rgba(226, 232, 240, 0.9);
   border-radius: 22px;
   box-shadow: var(--shadow);
   padding: 1rem;
@@ -210,7 +210,7 @@ input {
 }
 
 .summary-group {
-  background: #f7faf6;
+  background: #f8fafc;
   border: 1px solid var(--line);
   border-radius: 9px;
   display: grid;
@@ -312,12 +312,12 @@ input {
 .calendar-day:focus-visible,
 button:focus-visible,
 input:focus-visible {
-  outline: 3px solid rgba(31, 107, 78, 0.38);
+  outline: 3px solid rgba(37, 99, 235, 0.38);
   outline-offset: 2px;
 }
 
 .calendar-day.has-data {
-  background: #eef7f2;
+  background: #eef4ff;
 }
 
 .calendar-day.is-empty {
@@ -326,8 +326,8 @@ input:focus-visible {
 }
 
 .calendar-day.is-today {
-  border-color: rgba(31, 107, 78, 0.62);
-  box-shadow: inset 0 0 0 2px rgba(31, 107, 78, 0.18);
+  border-color: rgba(37, 99, 235, 0.62);
+  box-shadow: inset 0 0 0 2px rgba(37, 99, 235, 0.18);
 }
 
 .calendar-grid.is-loading {
@@ -345,7 +345,7 @@ input:focus-visible {
 /* PC 달력: 날짜는 칸 뒤에 크게 흐리게 깔아 내용 줄을 차지하지 않게 한다. */
 .calendar-day-watermark {
   bottom: -0.55rem;
-  color: rgba(31, 107, 78, 0.13);
+  color: rgba(37, 99, 235, 0.13);
   font-size: 4.7rem;
   font-weight: 900;
   font-style: italic;
@@ -421,7 +421,7 @@ input:focus-visible {
 }
 
 .attendance-mode-switch {
-  background: #f0f5f1;
+  background: #f1f5f9;
   border: 1px solid var(--line);
   border-radius: 9px;
   display: grid;
@@ -448,7 +448,7 @@ input:focus-visible {
 }
 
 .calendar-day-lines {
-  color: #3f4d46;
+  color: #334155;
   font-size: 0.72rem;
   font-weight: 800;
   line-height: 1.25;
@@ -457,9 +457,9 @@ input:focus-visible {
 }
 
 .message {
-  background: #e9f5ef;
+  background: #e8efff;
   border-radius: 14px;
-  color: #144b36;
+  color: #1e3a8a;
   font-weight: 800;
   margin: 0;
   padding: 0.8rem;
@@ -468,6 +468,135 @@ input:focus-visible {
 .message.error {
   background: #ffe0dd;
   color: #9f241c;
+}
+
+
+/* ───────── 네이비 대시보드 테마 ───────── */
+:root {
+  --navy: #0f1e36;
+  --navy-2: #1b2d4d;
+  --navy-text: #a9b6cc;
+  --night: #7c3aed;
+}
+
+body {
+  background: var(--bg);
+}
+
+.user-topbar {
+  background: var(--navy);
+  color: #fff;
+  margin-bottom: 1.2rem;
+  min-height: 3.9rem;
+  padding: 0.7rem clamp(1rem, 4vw, 2rem);
+}
+
+.user-topbar .eyebrow {
+  color: var(--navy-text);
+  letter-spacing: 0;
+  margin-bottom: 0.1rem;
+}
+
+.user-topbar h1 {
+  font-size: 1.15rem;
+}
+
+.topbar-brand {
+  align-items: center;
+  display: flex;
+  gap: 0.7rem;
+}
+
+.brand-mark {
+  background: linear-gradient(135deg, #3b82f6, #6366f1);
+  border-radius: 9px;
+  display: grid;
+  flex: none;
+  font-size: 0.82rem;
+  font-weight: 800;
+  height: 2.1rem;
+  place-items: center;
+  width: 2.1rem;
+}
+
+.user-topbar-actions {
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.user-topbar-actions button {
+  background: var(--navy-2);
+  border: 1px solid #2f4570;
+  border-radius: 50%;
+  color: #fff;
+}
+
+.panel {
+  background: #fff;
+  border: 0;
+  border-radius: 14px;
+}
+
+.calendar-day {
+  border-radius: 6px;
+}
+
+.calendar-day.has-data {
+  background: #fff;
+}
+
+.calendar-day.is-today {
+  background: #f5f8ff;
+  border-color: var(--primary);
+}
+
+.calendar-day::before {
+  background: transparent;
+  bottom: 0;
+  content: "";
+  left: 0;
+  position: absolute;
+  top: 0;
+  width: 4px;
+  z-index: 2;
+}
+
+.calendar-day.has-ot::before {
+  background: var(--primary);
+}
+
+.calendar-day.has-night::before {
+  background: var(--night);
+}
+
+.calendar-day.has-ot.has-night::before {
+  background: linear-gradient(var(--primary) 50%, var(--night) 50%);
+}
+
+.calendar-day-info {
+  padding-left: 0.2rem;
+}
+
+.note-label {
+  font-size: 0.7rem;
+  font-weight: 800;
+  margin-right: 0.15rem;
+}
+
+.note-label-ot {
+  color: var(--primary);
+}
+
+.note-label-night {
+  color: var(--night);
+}
+
+.calendar-day-note-off {
+  background: #fff4e0;
+  border-radius: 5px;
+  color: #b45309;
+  padding: 0 0.3rem;
+  width: fit-content;
 }
 
 @media (max-width: 720px) {
@@ -558,7 +687,7 @@ input:focus-visible {
 
   .calendar-day-number {
     align-items: center;
-    color: #3f4d46;
+    color: #334155;
     display: flex;
     flex-direction: column;
     font-size: 1.05rem;

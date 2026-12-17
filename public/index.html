@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>영상의학과 근무·근태 관리</title>
-    <link rel="stylesheet" href="./styles.css?v=20261217-5">
+    <link rel="stylesheet" href="./styles.css?v=20261217-6">
   </head>
   <body>
     <section id="adminLoginScreen" class="admin-login-screen">
@@ -27,7 +27,8 @@
 
     <div id="adminAppShell" class="hidden">
     <header class="topbar">
-      <div>
+      <div class="topbar-brand">
+        <span class="brand-mark" aria-hidden="true">RD</span>
         <h1>영상의학과 근무·근태 관리</h1>
       </div>
       <nav class="admin-view-switcher" aria-label="관리자 화면 선택">
@@ -501,6 +502,7 @@
             </div>
           </div>
           <div id="fairnessStatus" class="status-card">데이터를 불러오는 중입니다.</div>
+          <div id="fairnessChart" class="fairness-chart" aria-label="직원별 조출·야간 횟수 그래프"></div>
           <div class="table-wrap">
             <table>
               <thead>
@@ -701,6 +703,6 @@
     </div>
 
     <script src="./ot-model.js"></script>
-    <script src="./app.js?v=20261217-5"></script>
+    <script src="./app.js?v=20261217-6"></script>
   </body>
 </html>
